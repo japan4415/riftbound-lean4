@@ -382,6 +382,12 @@ Remember the Fallen では見送りと3枚までのプレイを、Drakehound Pac
 
 途中で実行される Spell については、本体と Cleanup の処理を済ませ、呼び出した側の Run を保持することを証明した。この時点から元の命令列の証明を合成できる。[RunWork.lean](../Riftbound/Invariant/RunWork.lean)
 
+### 3be. 登録済みの Spell を効果の途中で実行する
+
+対象や支払いを別に確定せずに実行できる Spell の本体を、登録カード全体で検査する。解決時はその場のカード定義を参照し、Spell 本体と Cleanup を処理してから元の Run へ戻る。Play が入れ子の条件や繰り返しにある場合も、同じ検査結果を使う。[InlineSpellWork.lean](../Riftbound/Invariant/InlineSpellWork.lean) [AttachmentWork.lean](../Riftbound/Invariant/AttachmentWork.lean) [登録カードの検査](../RiftboundCards/AttachmentWork.lean)
+
+山札から Spell 以外を選ぶ条件では、候補が1枚に絞られたときも、そのカードを Spell として実行する経路に入らないことを示した。Chain のテストでは、ドローする Spell を実行して Trash へ移した後に、元の効果の XP 加算が行われることを照合した。[NonSpellDeckWork.lean](../Riftbound/Invariant/NonSpellDeckWork.lean) [Chain.lean](../RiftboundTest/Chain.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

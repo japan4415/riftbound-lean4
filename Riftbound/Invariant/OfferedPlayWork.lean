@@ -8,7 +8,8 @@ public import Riftbound.Invariant.RunWorkCore
 
 namespace Riftbound
 
-private theorem castLimitedStep_resume (s : GameState) (p : PlayerId) (src : ObjId)
+/-- Deferred Spell play queues the declaration and keeps the caller's Run unchanged. -/
+theorem castLimitedStep_resume (s : GameState) (p : PlayerId) (src : ObjId)
     (env : Env) (card : ObjId) (price : EffectPlayPrice) (exit : LimitedSpellExit) (more : EffectList) :
     (castLimitedStep s p src env card price exit more effectAddPolicy).2.1 = [.run p src env more] := by
   unfold castLimitedStep

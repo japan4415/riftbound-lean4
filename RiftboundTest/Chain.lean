@@ -326,7 +326,12 @@ meta def afterUse : Option (GameState × List Event) :=
   let continued := EffectList.cons play (rest.append (.cons (.prim (.gainXP .you (.const 2))) .nil))
   let extended := { running with pending := Frame.run player src env continued :: tail }
   let (resumed, extraEvents) ← (advance 40 extended (firstEvents ++ atRun)).toOption
-  return effectPlayRunSupported running && inlineSpellPlayRunSupported extended &&
+  let nested := EffectList.cons (.ifThen .always (.seq continued) .nop) .nil
+  let nestedRun := { running with pending := Frame.run player src env nested :: tail }
+  let (fromNested, nestedEvents) ← (advance 40 nestedRun (firstEvents ++ atRun)).toOption
+  return cards.inlineSpellWorkSupported && certifiedPlayRunSupported nestedRun &&
+    fromNested.xpOf p == resumed.xpOf p && nestedEvents == extraEvents &&
+    effectPlayRunSupported running && inlineSpellPlayRunSupported extended &&
     finished.pending == [Frame.priority p] && finished.zone .chain == [] &&
     (finished.zone (.player p .hand)).length == (s.zone (.player p .hand)).length + 1 &&
     cast < draw && draw < finish &&

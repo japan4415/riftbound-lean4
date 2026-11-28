@@ -4,6 +4,7 @@ public import Riftbound.Invariant.KillWork
 public import Riftbound.Invariant.BurnWork
 public import Riftbound.Invariant.OfferedPlayWork
 public import Riftbound.Invariant.OwnPickWork
+public import Riftbound.Invariant.NonSpellDeckWork
 public import Riftbound.Invariant.EffectMovementWork
 public import Riftbound.Invariant.RecyclePaymentWork
 public import Riftbound.Invariant.DisclosureWork
@@ -134,6 +135,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .payThen _ body _ | .paySelected _ body _ | .killThenForController _ body | .killThenIfKilled _ body
   | .moveChoosing _ _ _ body _ | .moveAfterFee _ body | .fundMoveFee _ body _ _ =>
     body.observedWorkSupported
+  | .prim (.play (.pick .one _ .inMainDeck filters)) => filters.excludesSpell
   | .prim primitive => (Effect.prim primitive).isTriggerAdd
   | _ => false
 termination_by structural effect => effect
@@ -201,6 +203,13 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case playReadyUnitToken name => exact Effect.ObservedFinite.playUnitToken name true
     case playUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest false
     case playReadyUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest true
+    case play selector =>
+      cases selector <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+      case pick quantity side place filters =>
+        cases quantity <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+        case one =>
+          cases place <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+          case inMainDeck => exact .playNonSpellFromDeck side filters supported
     case playPaying selector => exact .playPaying selector
     case playAtBase selector => exact Effect.ObservedFinite.playAtBase selector
     case turnEffect effect => exact (Effect.SingleRun.turnEffect effect).observed

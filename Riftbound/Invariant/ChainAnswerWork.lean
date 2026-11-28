@@ -653,7 +653,9 @@ def liveChainRunSupported (s : GameState) : Bool :=
 private theorem advance_liveChainRun_from_prefix {s : GameState} {item : ObjId}
     {original : List Frame} (wf : s.WF) (reads : MightRead.database s.cards)
     (checked : liveChainRunSupported s = true ∨
-      (s.cards.attachmentWorkSupported = true ∧ attachmentRunSupported s = true))
+      (s.cards.attachmentWorkSupported = true ∧ attachmentRunSupported s = true ∨
+      s.cards.attachmentWorkSupported = true ∧ s.cards.inlineSpellWorkSupported = true ∧
+        certifiedPlayRunSupported s = true))
     (keep : ResolutionPrefix [.finishSpell item] (TriggerWorkTail original) s.pending.tail)
     (ready : isOrdinaryDecisionTail original = true)
     (quiet : ∀ p rest, original = .priority p :: rest → ∀ f ∈ rest, f.observesCombat = false) :
@@ -667,13 +669,14 @@ private theorem advance_liveChainRun_from_prefix {s : GameState} {item : ObjId}
     held.insert (fun f member => (List.mem_singleton.mp member).symm ▸ rfl)
       (fun _ route added nonempty => route.insert front added nonempty) q ne
   have ran : AdvanceTo s reachable := by
-    rcases checked with live | ⟨certificate, program⟩
+    rcases checked with live | ⟨certificate, program⟩ | ⟨attachments, inlineSpells, program⟩
     · rcases Bool.or_eq_true_iff.mp live with prior | ownPick
       · rcases Bool.or_eq_true_iff.mp prior with play | generated
         · exact advance_effectPlayRun_checked wf reads play keep insert
         · exact advance_generatedRuns_checked wf reads generated keep insert
       · exact advance_ownPickRun_checked wf reads ownPick keep insert
     · exact advance_attachmentRun_checked wf reads certificate program keep insert
+    · exact advance_certifiedPlayRun_checked wf reads attachments inlineSpells program keep insert
   have finished : AdvanceTo s (· = original) := ran.then reads (fun _ safe known held => by
     obtain ⟨_, pending, waiting⟩ := held
     exact advance_finish_chain_until_decision safe known pending waiting front)
@@ -704,7 +707,21 @@ theorem advance_attachmentChain_to_preparedDecision {s : GameState} {item : ObjI
     ∃ t used events, AdvancePrefix s t used events ∧
       t.preparePriority.pending.head?.all (fun f => !f.isWork) = true ∧
       advance used s [] = .ok (t, events) :=
-  advance_liveChainRun_from_prefix wf reads (.inr ⟨certificate, checked⟩)
+  advance_liveChainRun_from_prefix wf reads (.inr (.inl ⟨certificate, checked⟩))
+    ⟨tail, stack, tracked⟩ ready quiet
+
+/-- Follow a checked Run containing nested Play to the end of its Chain item or its next input. -/
+theorem advance_certifiedPlayChain_to_preparedDecision {s : GameState} {item : ObjId}
+    {tail original : List Frame} (wf : s.WF) (reads : MightRead.database s.cards)
+    (attachments : s.cards.attachmentWorkSupported = true) (inlineSpells : s.cards.inlineSpellWorkSupported = true)
+    (checked : certifiedPlayRunSupported s = true)
+    (stack : s.pending.tail = .finishSpell item :: tail) (tracked : TriggerWorkTail original tail)
+    (ready : isOrdinaryDecisionTail original = true)
+    (quiet : ∀ p rest, original = .priority p :: rest → ∀ f ∈ rest, f.observesCombat = false) :
+    ∃ t used events, AdvancePrefix s t used events ∧
+      t.preparePriority.pending.head?.all (fun f => !f.isWork) = true ∧
+      advance used s [] = .ok (t, events) :=
+  advance_liveChainRun_from_prefix wf reads (.inr (.inr ⟨attachments, inlineSpells, checked⟩))
     ⟨tail, stack, tracked⟩ ready quiet
 
 /-- Check the actual state obtained by selecting a card for Play during resolution. -/
