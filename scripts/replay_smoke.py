@@ -1574,6 +1574,38 @@ def check_public_events(folder: Path, command: Callable[..., str], saved: dict, 
     source.write_text(json.dumps(inputs), encoding="utf-8")
     command("record", source, archive, error=mismatch)
 
+    played = next(row for row in view["games"][0]["steps"] if row["i"] > opening["i"]
+                  and any(event["t"] == "played" for event in row["events"])
+                  and not any(event["t"] == "drew" for event in row["events"]))
+    actor = next(event["player"] for event in played["events"] if event["t"] == "played")
+    player_drew = [{"drew": {"seat": {"n": seat}}} for seat in draws]
+    play = {"playedCard": {"seat": {"n": actor}}}
+    span = {"afterCheckpoint": opening["i"] - 1, "events": player_drew + [play]}
+    observation = {"checkpoint": opening["i"] - 1, "through": played["i"],
+                   "facts": [{"eventsAcrossAnswers": span}]}
+    game["observations"] = [observation]
+    shortened = deepcopy(inputs)
+    shortened["games"][0]["answers"] = game["answers"][:played["i"] - 1]
+    progress = inspect_game(folder, command, shortened, 1)
+    assert progress["checkedObservations"] == 0 and progress["pendingObservations"] == 1
+    source.write_text(json.dumps(inputs), encoding="utf-8")
+    assert json.loads(command("record", source, archive)) == saved["summary"]
+    assert json.loads(command("verify", archive)) == saved["summary"]
+    assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
+    assert json.loads(archive.read_bytes())["games"][0]["checkpoints"] == saved["games"][0]["checkpoints"]
+
+    observation["checkpoint"] = played["i"]
+    span["afterCheckpoint"] = opening["i"]
+    error = f'public events after checkpoint {opening["i"]}: expected in order'
+    inspect_game(folder, command, inputs, 1, error=error)
+    span["afterCheckpoint"] = opening["i"] - 1
+    span["events"] = [play] + player_drew
+    failed = inspect_game(folder, command, inputs, 1, explain=True)["failure"]
+    assert failed["kind"] == "observation" and failed["answer"] == played["i"]
+    assert "expected in order" in failed["message"]
+    span["afterCheckpoint"] = played["i"]
+    inspect_game(folder, command, inputs, 1, error="event history must start at an earlier checkpoint")
+
 
 def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, elimination: dict, bo1: dict,
               team_matches: dict[str, tuple[dict, list[int]]], penalties: dict, corrections: dict,

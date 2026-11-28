@@ -1414,6 +1414,45 @@ def ReplayPosition.fromState (state : GameState) (fields : List (PlayerId × Car
     (disclosures : List CardDisclosure := []) (answerExact : Bool := true) : ReplayPosition :=
   { state, fields, disclosures, answerExact }
 
+/-- Collect public events from the chronological recording, including steps later subject to a ruling. -/
+def ReplayPosition.publicEventsAfter (current : ReplayPosition) (history : List ReplayPosition)
+    (checkpoint afterCheckpoint : Nat) : List ReplayPublicEvent :=
+  collect (checkpoint - afterCheckpoint) current history []
+where
+  collect : Nat → ReplayPosition → List ReplayPosition → List ReplayPublicEvent → List ReplayPublicEvent
+    | count + 1, next, prior :: earlier, suffix =>
+      let events := ReplayPublicEvent.observe next.state (some prior.state) next.events
+      collect count prior earlier (events ++ suffix)
+    | _, _, _, suffix => suffix
+
+/-- The public event history contains exactly the selected answer chunks, in chronological order. -/
+theorem ReplayPosition.publicEventsAfter_eq (current : ReplayPosition) (history : List ReplayPosition)
+    (checkpoint afterCheckpoint : Nat) :
+    current.publicEventsAfter history checkpoint afterCheckpoint =
+      (((current :: history).zip history).take (checkpoint - afterCheckpoint)).reverse.flatMap
+        (fun (next, prior) => ReplayPublicEvent.observe next.state (some prior.state) next.events) := by
+  let observed (pair : ReplayPosition × ReplayPosition) :=
+    ReplayPublicEvent.observe pair.1.state (some pair.2.state) pair.1.events
+  have collect (count : Nat) (next : ReplayPosition) (prior : List ReplayPosition)
+      (suffix : List ReplayPublicEvent) :
+      publicEventsAfter.collect count next prior suffix =
+        ((((next :: prior).zip prior).take count).reverse.flatMap observed) ++ suffix := by
+    induction count generalizing next prior suffix with
+    | zero => simp [publicEventsAfter.collect]
+    | succ count ih =>
+      cases prior with
+      | nil => simp [publicEventsAfter.collect]
+      | cons previous earlier =>
+        simp [publicEventsAfter.collect, ih, observed, List.append_assoc]
+  simpa [publicEventsAfter, observed] using collect (checkpoint - afterCheckpoint) current history []
+
+/-- Check the new checkpoint with access to the preceding chronological recording when requested. -/
+private def checkPositionObservations (pending : List ReplayObservation) (index : Nat)
+    (next : ReplayPosition) (history : List ReplayPosition) : Except String (List ReplayObservation) :=
+  ReplayObservation.checkAt pending index next.state next.events next.disclosures
+    (history.head?.map ReplayPosition.state) (fun after =>
+      if after < index then some (next.publicEventsAfter history index after) else none)
+
 /-- One draw from a position in the deck at the rewind target. -/
 private structure DrawSlot extends ObservedDraw where
   index : Nat
@@ -2018,11 +2057,11 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
       break
     let index := checkpoint + 1
     let step : Except ReplayInspectionFailure (ReplayPosition × List ReplayObservation) := do
-      let (_, next, events) ← (input.advance history answer index fuel
+      let (_, next, _) ← (input.advance history answer index fuel
         (ReplayObservation.wantsDisclosures pending index)).mapError
           (ReplayInspectionFailure.mk index .answer)
-      let remaining ← (ReplayObservation.checkAt pending index next.state events next.disclosures
-        (history.head?.map ReplayPosition.state)).mapError (ReplayInspectionFailure.mk index .observation)
+      let remaining ← (checkPositionObservations pending index next history).mapError
+        (ReplayInspectionFailure.mk index .observation)
       pure (next, remaining)
     match step with
     | .error reason =>
@@ -2117,8 +2156,7 @@ private def recordAnswer (input : GameInputs) (expected : Option (Array ReplayCh
   let (answer, index) := indexed
   let (action, next, events) ← input.advance progress.history answer (index + 1) fuel
     (ReplayObservation.wantsDisclosures progress.pending (index + 1))
-  let pending ← ReplayObservation.checkAt progress.pending (index + 1) next.state events next.disclosures
-    (progress.history.head?.map (·.state))
+  let pending ← checkPositionObservations progress.pending (index + 1) next progress.history
   let witness := ReplayCheckpoint.capture next.state events
   let legacyPlays := if upgradePermanentChoices then
       action.toList ++ ((progress.history.head?.map (·.state.pending)).getD []).filterMap
