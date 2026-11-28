@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from audit_atlas_replay import (
     ReplayGraph, audit, audit_timeline, extract_hides, extract_mulligan_answers, extract_observations,
-    extract_paid_spells, extract_paid_units, extract_shuffle_candidates, retained_replay,
+    extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
 
@@ -480,6 +480,71 @@ class AtlasReplayAuditTest(unittest.TestCase):
         final_deck[0] = {**final_deck[0], "cardCode": "OGN-089"}
         with self.assertRaisesRegex(ValueError, "final hand or deck"):
             export()
+
+    def test_standard_moves_keep_existing_group_members_separate_from_recruited_token(self):
+        field = "Trifarian War Camp"
+        champion = {"id": "champion", "name": "Seraphine, Not Alone", "cardCode": "RAD-SP5",
+                    "type": "Unit", "exhausted": False}
+        recruit = {"id": "moving", "name": "Recruit", "source": "token", "type": "Unit", "exhausted": False}
+        remaining = {**recruit, "id": "remaining"}
+        created = {**recruit, "id": "created", "exhausted": True}
+        arrived = {**champion, "exhausted": True}
+        boards = [
+            {"base": [champion, recruit, remaining], "battlefieldB": []},
+            {"base": [recruit, remaining], "battlefieldB": [arrived]},
+            {"base": [recruit, remaining, created], "battlefieldB": [arrived]},
+            {"base": [remaining, created], "battlefieldB": [arrived, {**recruit, "exhausted": True}]},
+        ]
+        logs = [
+            f"Player moved {champion['name']} to {field}.",
+            "Player played Recruit token to base.",
+            f"Player moved Recruit to {field}.",
+        ]
+        actions = ("earlier", "move_card", "create_token", "move_card")
+        frames = [{"actionType": action, "actorPlayerId": "source", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "source", "turnNumber": 1,
+            "players": [{"seat": 0, "id": "source", "selectedBattlefield": field,
+                         "board": {"floatingEnergy": 0, "floatingPower": 0, **board}}],
+            "chainEntries": [],
+            "log": [{"id": str(i), "authorPlayerId": "source", "actionKind": "board", "text": log}
+                    for i, log in enumerate(logs[:index])],
+        }} for index, (action, board) in enumerate(zip(actions, boards, strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        anchors = {"seats": [{"source": 0, "target": 1}], "battlefields": {"battlefieldB": 0},
+                   "moves": [{"frames": [1, 3]}]}
+        battlefield = {"owner": {"n": 1}, "field": {"code": "OGN-294"}}
+        base = {"player": {"p": {"n": 1}, "k": "base"}}
+        origin = {"zone": {"zone": base}}
+        [single] = extract_standard_moves(replay, {**anchors, "moves": [{"frames": [1]}]})
+        self.assertEqual(single["answers"][0]["inferredStandardMove"]["move"], {
+            "seat": {"n": 1}, "unit": {"code": "RAD-SP5"}, "from": origin,
+            "destination": {"battlefield": battlefield},
+        })
+        [group] = extract_standard_moves(replay, anchors)
+        start, first, second, finish = group["answers"]
+        self.assertEqual(start["inferredGroupMove"]["move"], {
+            "seat": {"n": 1}, "destination": {"battlefield": battlefield},
+        })
+        for pick, code in ((first, "RAD-SP5"), (second, "VEN-T04")):
+            self.assertEqual(pick["inferredCardPick"]["choice"], {
+                "seat": {"n": 1}, "kind": "chooseObject", "card": {"code": code},
+                "location": origin, "exhausted": False,
+            })
+        self.assertEqual(finish["inferred"]["action"]["kind"], {"decide": {"yes": True}})
+        self.assertEqual(group["facts"], [{"battlefieldUnits": {
+            **battlefield, "controller": {"n": 1}, "cards": [{"code": "RAD-SP5"}, {"code": "VEN-T04"}],
+        }}])
+        self.assertEqual(group["postTriggerFacts"], [{"zoneContains": {
+            "zone": base, "cards": [{"code": "VEN-T04"}, {"code": "VEN-T04"}],
+        }}])
+        frames[-1]["state"]["log"][-1]["text"] = "Player moved Recruit to base."
+        with self.assertRaisesRegex(ValueError, "Move log must identify"):
+            extract_standard_moves(replay, anchors)
+        frames[-1]["state"]["log"][-1]["text"] = logs[-1]
+        boards[2]["base"][-1] = {**created, "exhausted": False}
+        frames[3]["state"]["players"][0]["board"].update(base=[recruit, remaining], battlefieldB=[arrived, created])
+        with self.assertRaisesRegex(ValueError, "every group mover must already be present"):
+            extract_standard_moves(replay, anchors)
 
     def test_unit_placement_keeps_payment_and_source_zone(self):
         unit = {"id": "unit", "cardCode": "OGN-013", "type": "unit", "exhausted": False}

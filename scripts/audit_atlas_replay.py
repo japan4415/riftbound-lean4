@@ -1181,6 +1181,129 @@ def selected_field(graph: ReplayGraph, players: dict[int, dict], seats: dict[int
     return {"owner": {"n": seats[source]}, "field": {"code": next(iter(codes))}}, name
 
 
+def recorded_movement(graph: ReplayGraph, boards: list[dict], label: str) -> tuple[str, str, str, dict]:
+    before, after = boards
+    removed, added = [], []
+    for zone in ("base", *ATLAS_BATTLEFIELD_ZONES):
+        prior, later = (source_zone(graph, board, zone, label) for board in (before, after))
+        if any(prior[key] != later[key] for key in prior.keys() & later.keys()):
+            raise ValueError(f"{label}: a Move must keep the other occupants unchanged")
+        removed.extend((zone, key, prior[key]) for key in prior.keys() - later.keys())
+        added.extend((zone, key, later[key]) for key in later.keys() - prior.keys())
+    if len(removed) != 1 or len(added) != 1:
+        raise ValueError(f"{label}: a Move must remove and add one Unit")
+    [(origin, identity, card)], [(destination, arrived, unit)] = removed, added
+    if (origin == destination or identity != arrived or str(card.get("type")).lower() != "unit"
+            or card.get("exhausted") is not False or card.get("hidden", False) or unit != {**card, "exhausted": True}):
+        raise ValueError(f"{label}: the identified ready Unit must arrive exhausted at a different site")
+    return origin, destination, identity, card
+
+
+def extract_standard_moves(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    lanes = source_battlefield_zones(anchors, seats)
+    requests = anchors.get("moves")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one Standard Move")
+    catalog = observation_card_catalog()
+    used, report = set(), []
+    for row in requests:
+        if not isinstance(row, dict) or not isinstance(indices := row.get("frames"), list) or not indices:
+            raise ValueError("a Standard Move needs a nonempty list of frames")
+        if (not all(natural(index) for index in indices) or indices != sorted(set(indices))
+                or not 0 < indices[0] <= indices[-1] < len(frames) or used.intersection(indices)):
+            raise ValueError("Standard Move frame positions must be distinct, ordered and have a preceding state")
+        used.update(indices)
+        first, last = indices[0], indices[-1]
+        states = [frame_state(graph, frames, index) for index in range(first - 1, last + 1)]
+        actor = (graph.object(frames[first]) or {}).get("actorPlayerId")
+        if not isinstance(actor, str):
+            raise ValueError("the Standard Move actor is missing")
+        boards, target = actor_main_boards(graph, states, actor, seats, "Standard Move")
+        label = f"RiftAtlas Standard Move at frames {first}–{last}"
+        check_payment_zones(graph, boards, label, ("legend", "hand", "champion", "deck", "trash", "banished", "runeArea", "runeDeck"),
+                            ("floatingEnergy", "floatingPower"))
+        chain = graph.array(states[0].get("chainEntries"))
+        if chain != [] or any(graph.array(state.get("chainEntries")) != chain for state in states[1:]):
+            raise ValueError(f"{label}: the logged move needs an empty, unchanged Chain")
+        seat = {"n": target}
+        base = {"player": {"p": seat, "k": "base"}}
+        players = seat_players(graph, states[0])
+        fields = {column: selected_field(graph, players, seats, owner, catalog, label) for column, owner in lanes.items()}
+        moves, tokens = [], []
+        for offset, index in enumerate(range(first, last + 1)):
+            frame = graph.object(frames[index]) or {}
+            step = f"RiftAtlas frame {index}"
+            expected = "move_card" if index in indices else "create_token"
+            if (frame.get("actionType"), frame.get("actorPlayerId")) != (expected, actor):
+                raise ValueError(f"{step}: expected the same actor's Move or an observed token creation between moves")
+            prior, after = boards[offset:offset + 2]
+            log = actor_log_entry(graph, actor, states[offset], states[offset + 1], step, "board")
+            if index not in indices:
+                check_payment_zones(graph, [prior, after], step, ATLAS_BATTLEFIELD_ZONES, ("floatingEnergy", "floatingPower"))
+                old, new = (source_zone(graph, board, "base", step) for board in (prior, after))
+                additions = [card for key, card in new.items() if key not in old]
+                if (len(additions) != 1 or any(new.get(key) != card for key, card in old.items())
+                        or (code := token_code(catalog, additions[0])) is None
+                        or not log.endswith(f" played {additions[0]['name']} token to base.")):
+                    raise ValueError(f"{step}: the intervening board change must create one identified Base token")
+                tokens.append(code)
+                continue
+            origin, destination, identity, card = recorded_movement(graph, [prior, after], step)
+            if any(zone != "base" and zone not in fields for zone in (origin, destination)):
+                raise ValueError(f"{step}: the Unit's Battlefield needs a source owner mapping")
+            name = "base" if destination == "base" else fields[destination][1]
+            card_name = card.get("name")
+            if not isinstance(card_name, str) or not log.endswith(f" moved {card_name} to {name}."):
+                raise ValueError(f"{step}: the Move log must identify the same Unit and destination")
+            if source_zone(graph, boards[0], origin, step).get(identity) != card:
+                raise ValueError(f"{step}: every group mover must already be present at its original location")
+            code = catalog.identify(card) or token_code(catalog, card)
+            if code is None:
+                raise ValueError(f"{step}: the moving Unit has no catalog identity")
+            origin_ref = {"zone": {"zone": base}} if origin == "base" else {"battlefield": fields[origin][0]}
+            moves.append((destination, origin_ref, code, identity))
+        if len({move[0] for move in moves}) != 1 or len({move[3] for move in moves}) != len(moves):
+            raise ValueError(f"{label}: a group Move needs distinct Units and one common destination")
+        destination = moves[0][0]
+        place = "base" if destination == "base" else {"battlefield": fields[destination][0]}
+        shared = {"seat": seat, "destination": place}
+        if "fee" in row:
+            if not isinstance(row["fee"], dict):
+                raise ValueError(f"{label}: the observed movement fee must be a Cost")
+            shared["fee"] = row["fee"]
+        if len(moves) == 1:
+            _, origin, code, _ = moves[0]
+            answers = [{"inferredStandardMove": {"move": {**shared, "unit": {"code": code}, "from": origin}, "evidence": label}}]
+        else:
+            answers = [{"inferredGroupMove": {"move": shared, "evidence": label}}]
+            answers.extend({"inferredCardPick": {"choice": {"seat": seat, "kind": "chooseObject", "card": {"code": code},
+                                                             "location": origin, "exhausted": False}, "evidence": label}}
+                           for _, origin, code, _ in moves)
+            answers.append({"inferred": {"action": {"actor": {"player": {"p": seat}}, "kind": {"decide": {"yes": True}}},
+                                         "evidence": label}})
+        raw_units = [card for card in source_zone(graph, boards[-1], destination, label).values()
+                     if str(card.get("type")).lower() == "unit" and not card.get("hidden", False)]
+        codes = [catalog.identify(card) or token_code(catalog, card) for card in raw_units]
+        if None in codes:
+            raise ValueError(f"{label}: the destination has an unidentified visible Unit")
+        cards = [{"code": code} for code in codes]
+        fact = {"zoneContains": {"zone": base, "cards": cards}} if destination == "base" else {
+            "battlefieldUnits": {**fields[destination][0], "controller": seat, "cards": cards},
+        }
+        item = {"frames": indices, "answers": answers, "facts": [fact]}
+        if tokens:
+            remaining = source_zone(graph, boards[-1], "base", label).values()
+            cards = [{"code": code} for card in remaining if (code := token_code(catalog, card)) in tokens]
+            item["postTriggerFacts"] = [{"zoneContains": {"zone": base, "cards": cards}}]
+        report.append(item)
+    return report
+
+
 def showdown_before_payment(graph: ReplayGraph, frames: list, states: list[dict], seats: dict[int, int],
                             lanes: dict[str, int], focus: int, actor: str, target: int,
                             catalog: ObservationCardCatalog, label: str) -> dict:
@@ -1617,6 +1740,8 @@ def main() -> None:
                          help="extract a funded Spell from hand, including observed Gold and Exhaust discounts")
     options.add_argument("--hide-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a paid Hide and an optional immediate correction of the hidden card")
+    options.add_argument("--move-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract a single Standard Move or Units traveling together")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     args = parser.parse_args()
@@ -1640,6 +1765,9 @@ def main() -> None:
         elif args.hide_answers is not None:
             anchors = json.loads(args.hide_answers.read_text(encoding="utf-8"))
             report = extract_hides(raw, anchors)
+        elif args.move_answers is not None:
+            anchors = json.loads(args.move_answers.read_text(encoding="utf-8"))
+            report = extract_standard_moves(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)

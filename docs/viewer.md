@@ -210,6 +210,8 @@ MainでRuneを支払いに使ってUnitを出した記録には、`--paid-unit-a
 
 Unitを出した直後、消耗させたRuneがすべて戻り、別のRuneを同じ枚数だけ消耗させた記録では、訂正が済んだ位置を `settledPaymentFrame` に指定できる。Runeの識別子と操作ログを照合し、訂正後の支払いを一度だけ出力する。
 
+Standard Moveの記録には、`--move-answers ALIGNMENT.json` を使える。`seats` と `battlefields` の対応付けに加え、`moves` に `{"frames": [221, 223]}` のような行を指定する。1フレームならUnit単体の移動、複数なら同じ移動先へのグループ移動として、Leanで照合する推定 `answers` を出力する。移動の前後で、同じUnitが移動先に消耗状態で着いたことを確かめる。グループ移動の途中でBaseに出たトークンは、移動前からいたUnitと識別子で区別する。`facts` は移動先、`postTriggerFacts` は誘発効果が解決した後のBaseに残るトークンの照合に使える。
+
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
