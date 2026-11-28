@@ -1124,6 +1124,38 @@ def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dic
     assert not bad["branches"] and "distinct answers" in bad["inputError"]
     bad = compare(source, [rows[0], {**rows[1], "answer": 2}])
     assert not bad["branches"] and "answer 2 is not a missing answer" in bad["inputError"]
+    bad = compare(source, [{**rows[0], "automatic": True}])
+    assert not bad["branches"] and "both automatic and supplied candidates" in bad["inputError"]
+    waiting = compare(source, [rows[0], {"answer": 3, "automatic": True}])["branches"]
+    assert len(waiting) == 2 and all(branch["needsCandidatesAt"] == 3 and branch["checkpoint"] == 2 and
+                                    "possible card orders" in branch["needsCandidatesReason"] for branch in waiting)
+
+    auto_source = deepcopy(archive["input"])
+    auto_game = auto_source["games"][0]
+    choose_numbers = [looked + 1, revealed]
+    observed = [auto_game["answers"][number - 1] for number in choose_numbers]
+    for number in choose_numbers:
+        auto_game["answers"][number - 1] = gap
+    public = next(row for row in steps[revealed]["disclosures"] if row["onlyFor"] is None)
+    auto_game["observations"] = [{"checkpoint": revealed, "source": "card made public",
+                                  "facts": [{"disclosuresInOrder": {"disclosures": [
+                                      {"onlyFor": None, "cards": [{"code": code} for code in public["cards"]]}
+                                  ]}}]}]
+    auto_rows = [{"answer": number, "automatic": True} for number in choose_numbers]
+    branches = compare(auto_source, auto_rows)["branches"]
+    [continued] = [branch for branch in branches if branch["checkpoint"] == len(auto_game["answers"])]
+    assert continued["choices"] == [{"answer": number, "candidate": candidate, "automatic": True}
+                                     for number, candidate in zip(choose_numbers, observed, strict=True)]
+    assert continued["matchedObservations"] == [{"observation": 0, "matchedAt": revealed,
+                                                  "source": "card made public"}]
+    assert any(branch["failure"].get("observation") == 0 for branch in branches if "failure" in branch)
+    [declined] = [branch for branch in branches if branch.get("needsCandidatesAt") == revealed]
+    decline_choices = declined["choices"]
+    assert len(decline_choices) == 1 and decline_choices[0]["automatic"]
+    assert decline_choices[0]["candidate"]["observed"]["action"]["kind"] == {"decide": {"yes": False}}
+    assert "possible card orders" in declined["needsCandidatesReason"]
+    ended = [branch for branch in branches if "game has already ended" in branch.get("failure", {}).get("message", "")]
+    assert ended and all(branch["failure"]["answer"] >= revealed for branch in ended)
 
     source = deepcopy(archive["input"])
     game = source["games"][0]

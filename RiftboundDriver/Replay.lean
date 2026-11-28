@@ -2081,13 +2081,23 @@ structure ReplayNextComparison where
   needsCandidates? : Option String := none
 deriving ToJson
 
-/-- Independently supplied alternatives for one missing answer. -/
+/-- How to obtain the alternatives at one missing answer. -/
 structure ReplayGapCandidates where
   /-- The 1-based number of the `unknown` answer in the game. -/
   answer : Nat
   /-- Answers to test at this position. -/
-  candidates : List ReplayAnswer
-deriving FromJson
+  candidates : List ReplayAnswer := []
+  /-- Enumerate ordinary legal answers in the position this branch actually reached. -/
+  automatic? : Option Bool := none
+
+instance : FromJson ReplayGapCandidates where
+  fromJson? value := do
+    let answer ← value.getObjValAs? Nat "answer"
+    let automatic ← fromJson? (value.getObjValD "automatic")
+    let candidates ← match value.getObjVal? "candidates" with
+      | .ok supplied => fromJson? supplied
+      | .error missing => if automatic == some true then .ok [] else .error missing
+    return ⟨answer, candidates, automatic⟩
 
 /-- One answer used to test a branch with multiple missing answers. -/
 structure ReplayGapChoice where
@@ -2095,6 +2105,8 @@ structure ReplayGapChoice where
   answer : Nat
   /-- The candidate used at that index. -/
   candidate : ReplayAnswer
+  /-- This candidate was enumerated in the branch's position. -/
+  automatic? : Option Bool := none
 deriving ToJson
 
 /-- A tested branch, stopped at the supplied input's end, a missing candidate, or an error. -/
@@ -2115,6 +2127,8 @@ structure ReplayGapBranch where
   inexactAnswers? : Option (Array ReplayUncertainAnswer) := none
   /-- The first missing answer for which this branch needs alternatives. -/
   needsCandidatesAt? : Option Nat := none
+  /-- Why the branch could not enumerate alternatives for that answer. -/
+  needsCandidatesReason? : Option String := none
   /-- The answer or observation error that stopped this branch. -/
   failure? : Option ReplayInspectionFailure := none
 deriving ToJson
@@ -2310,6 +2324,8 @@ private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandid
     unless row.answer > 0 do throw "candidate answer numbers start at 1"
     let some (.unknown _) := input.answers[row.answer - 1]?
       | throw s!"answer {row.answer} is not a missing answer in this game"
+    if row.automatic?.getD false && !row.candidates.isEmpty then
+      throw s!"answer {row.answer} specifies both automatic and supplied candidates"
     if row.candidates.any (fun | .unknown _ => true | _ => false) then
       throw s!"answer {row.answer} has a candidate that is itself unknown"
 
@@ -2323,22 +2339,21 @@ private def compareGapAnswers (input : GameInputs) (history : List ReplayPositio
       search (input.answers.toList.drop checkpoint) { history, observations, checkpoint }, none⟩
 where
   finish (progress : ReplayGapProgress) (needs : Option Nat := none)
-      (failure : Option ReplayInspectionFailure := none) : ReplayGapBranch :=
+      (failure : Option ReplayInspectionFailure := none) (reason : Option String := none) : ReplayGapBranch :=
     { choices := progress.choices.reverse, checkpoint := progress.checkpoint,
       checkedObservations := observations.pending.length - progress.observations.pending.length,
       pendingObservations := progress.observations.pending.length,
       matchedObservations? := progress.observations.matched?,
       pendingObservationRows? := progress.observations.pendingRows?,
       inexactAnswers? := if progress.inexact.isEmpty then none else some progress.inexact,
-      needsCandidatesAt? := needs, failure? := failure }
+      needsCandidatesAt? := needs, needsCandidatesReason? := reason, failure? := failure }
   search (remaining : List ReplayAnswer) (progress : ReplayGapProgress) : List ReplayGapBranch :=
     match remaining with
     | [] => [finish progress]
     | answer :: tail =>
       let index := progress.checkpoint + 1
-      let proceed (candidate : ReplayAnswer) (fromGap : Bool) :=
-        let current := if fromGap then
-          { progress with choices := ⟨index, candidate⟩ :: progress.choices } else progress
+      let proceed (candidate : ReplayAnswer) (choice : Option ReplayGapChoice := none) :=
+        let current := { progress with choices := choice.toList ++ progress.choices }
         match inspectAnswer input current.history current.observations index fuel candidate with
         | .error error => [finish current (failure := some error)]
         | .ok (next, waiting) =>
@@ -2349,10 +2364,25 @@ where
             checkpoint := index, inexact }
       match answer with
       | .unknown _ =>
-        match (rows.find? (·.answer == index)).map (·.candidates) with
-        | some (first :: more) => (first :: more).flatMap (proceed · true)
-        | _ => [finish progress (needs := some index)]
-      | answer => proceed answer false
+        let tryCandidates (candidates : List ReplayAnswer) (automatic : Option Bool := none) :=
+          candidates.flatMap fun candidate => proceed candidate (some ⟨index, candidate, automatic⟩)
+        let waiting (reason : Option String := none) := [finish progress (needs := some index) (reason := reason)]
+        match rows.find? (·.answer == index) with
+        | none => waiting
+        | some row =>
+          if row.automatic?.getD false then
+            match progress.history.head? with
+            | none => waiting (some "the initial checkpoint is missing")
+            | some position =>
+              if position.state.result.isSome then
+                [finish progress (failure := some ⟨index, .answer, s!"answer {index}: the game has already ended", none⟩)]
+              else
+                match automaticNextCandidates input position.state with
+                | .error reason => waiting (some reason)
+                | .ok [] => waiting (some "no ordinary legal answers could be enumerated")
+                | .ok candidates => tryCandidates candidates (some true)
+          else if row.candidates.isEmpty then waiting else tryCandidates row.candidates
+      | answer => proceed answer
 
 private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat) (captureFailure : Bool) :
