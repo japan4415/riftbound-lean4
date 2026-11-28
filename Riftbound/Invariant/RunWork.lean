@@ -120,7 +120,9 @@ def Effect.observedWorkSupported : Effect → Bool
   | .killThenAtEnd .. => true
   | .planUnitTokenEntries .. | .fundTokenAccelerate .. | .finishUnitTokens .. | .playUnitTokensThen .. => true
   | .planPermanentPlay .. | .finishReducedPermanent .. | .finishFundedPermanent .. | .fundPermanentFromEffect ..
-  | .planBanishReplay .. | .prim (.playAtBase _) | .prim (.playPaying _)
+  | .prim (.playAtBase _) | .prim (.playPaying _) | .prim (.playTo ..)
+  | .planBanishReplay .. | .banishForReplay .. | .prim (.banishReplay ..) | .cancelBanishReplay ..
+  | .banishAndReplayGroup | .orderBanishReplays ..
   | .offerNextCardPlay .. | .chooseOfferedPlay .. | .playOfferedCard .. | .afterOfferedPlay ..
   | .banishAndPlayLooked .. | .chooseLookedToPlay .. | .banishLookedForPlay ..
   | .playCard .. | .banishAndPlayCard .. | .mayPlayCard .. | .mayPlayPermanents .. | .playSelfFromTrash .. => true
@@ -211,6 +213,8 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
           cases place <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
           case inMainDeck => exact .playNonSpellFromDeck side filters supported
     case playPaying selector => exact .playPaying selector
+    case playTo selector dest => exact .playTo selector dest
+    case banishReplay selector replay => exact .banishReplay selector replay
     case playAtBase selector => exact Effect.ObservedFinite.playAtBase selector
     case turnEffect effect => exact (Effect.SingleRun.turnEffect effect).observed
     case hideAt cards battlefields => exact (Effect.SingleRun.hideAt cards battlefields).observed
@@ -328,6 +332,10 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case mayPlayPermanents selector maximum price => exact .mayPlayPermanents selector maximum price
   case playSelfFromTrash cost exit => exact .playSelfFromTrash cost exit
   case planBanishReplay card location => exact .planBanishReplay card location
+  case banishForReplay id replay => exact .banishForReplay id replay
+  case cancelBanishReplay card => exact .cancelBanishReplay card
+  case orderBanishReplays remaining ordered => exact .orderBanishReplays remaining ordered
+  case banishAndReplayGroup => exact .banishAndReplayGroup
 termination_by structural effect
 
 /-- A supported program is finite through the real observer. -/

@@ -1790,6 +1790,15 @@ private theorem playFree_noAttach (p : PlayerId) (s : GameState) (card : ObjId) 
   unfold playFree
   split <;> (try split) <;> (try split) <;> (try split) <;> simp [NoAttach]
 
+private theorem playToOrBase_noAttach (p : PlayerId) (field : ObjId) (s : GameState) (card : ObjId) :
+    NoAttach (playToOrBase p field s card).2 := by
+  unfold playToOrBase
+  split
+  · exact playFree_noAttach p s card
+  · unfold playFreeAt
+    dsimp only
+    split <;> (try split) <;> exact playFree_noAttach p s card
+
 private theorem playPaying_noAttach (p : PlayerId) (s : GameState) (card : ObjId) :
     NoAttach (playPaying p s card).2 := by
   unfold playPaying
@@ -1803,60 +1812,210 @@ private theorem playPaying_noAttach (p : PlayerId) (s : GameState) (card : ObjId
       · exact .nil
     · exact playFree_noAttach p s card
 
-private theorem Effect.ObservedFinite.playPayingDirect (selector : Selector)
-    (direct : (Effect.prim (.playPaying selector)).pickSel? = none) :
-    (Effect.prim (.playPaying selector)).ObservedFinite := by
+private theorem Effect.ObservedFinite.plannedPrimitive (pr : Prim)
+    (dispatch : ∀ s p src env more,
+      (runEffect s p src env (.prim pr) more effectAddPolicy).2.1 =
+        match permanentPlayEffects s p src env pr with
+        | some (context, program) => [.run p src context program, .run p src env more]
+        | none => match applyPrim s p src env pr with
+          | some (board, events) => attachmentReplacementFrames board events ++ [.run p src env more]
+          | none => [.run p src env more])
+    (plans : ∀ s p src env context program,
+      permanentPlayEffects s p src env pr = some (context, program) → program.ObservedFinite)
+    (plain : ∀ s p src env board events,
+      applyPrim s p src env pr = some (board, events) → NoAttach events) :
+    (Effect.prim pr).ObservedFinite := by
   apply Effect.ObservedFinite.ofForks
   intro s p src env more
-  let pr := Prim.playPaying selector
-  have run : (runEffect s p src env (.prim pr) more effectAddPolicy).2.1 =
-      match permanentPlayEffects s p src env pr with
-      | some (context, program) => [.run p src context program, .run p src env more]
-      | none => match applyPrim s p src env pr with
-        | some (board, events) => attachmentReplacementFrames board events ++ [.run p src env more]
-        | none => [.run p src env more] := by
-    simp only [runEffect, pr, direct, runEffect1, runPrimEffect, effectDamageBatch?]
-    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;>
-      cases permanentPlayEffects s p src env (.playPaying selector) with
-      | some result => obtain ⟨_, _⟩ := result; rfl
-      | none => cases applyPrim s p src env (.playPaying selector) <;> rfl
-  rw [run]
+  rw [dispatch]
   cases planned : permanentPlayEffects s p src env pr with
   | some plan =>
     obtain ⟨context, program⟩ := plan
     refine ⟨[.run p src context program], rfl, ?_⟩
     intro f member
     obtain rfl := List.mem_singleton.mp member
-    refine ⟨_, _, _, _, rfl, ?_⟩
-    unfold permanentPlayEffects at planned
-    dsimp only [pr] at planned
-    split at planned
-    · rw [← (Prod.mk.inj (Option.some.inj planned)).2]
-      exact .permanentPlans _ _
-    · contradiction
+    exact ⟨_, _, _, _, rfl, plans s p src env context program planned⟩
   | none =>
     cases applied : applyPrim s p src env pr with
     | none => exact ⟨[], rfl, by simp⟩
     | some result =>
       obtain ⟨board, events⟩ := result
-      have plain : NoAttach events := by
-        change onSelected s p src env selector (playPaying p) = some (board, events) at applied
-        unfold onSelected at applied
-        cases evaluated : selector.eval s p src env with
-        | none => simp [evaluated] at applied
-        | some targets =>
-          simp only [evaluated, Option.map_some, Option.some.injEq] at applied
-          rw [← (Prod.mk.inj applied).2]
-          exact applyEach_noAttach _ (playPaying_noAttach p) s targets
       refine ⟨[], ?_, by simp⟩
       change attachmentReplacementFrames board events ++ [.run p src env more] = _
-      rw [plain.replacementFrames]
+      rw [(plain s p src env board events applied).replacementFrames]
+
+private theorem onSelected_noAttach {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
+    {sel : Selector} {changeObject : GameState → ObjId → GameState × List Event}
+    {board : GameState} {events : List Event} (plain : ∀ state card, NoAttach (changeObject state card).2)
+    (applied : onSelected s p src env sel changeObject = some (board, events)) : NoAttach events := by
+  unfold onSelected at applied
+  cases evaluated : sel.eval s p src env with
+  | none => simp [evaluated] at applied
+  | some targets =>
+    simp only [evaluated, Option.map_some, Option.some.injEq] at applied
+    rw [← (Prod.mk.inj applied).2]
+    exact applyEach_noAttach _ plain s targets
+
+private theorem Effect.ObservedFinite.playPayingDirect (selector : Selector)
+    (direct : (Effect.prim (.playPaying selector)).pickSel? = none) :
+    (Effect.prim (.playPaying selector)).ObservedFinite := by
+  apply Effect.ObservedFinite.plannedPrimitive
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;>
+      cases permanentPlayEffects s p src env (.playPaying selector) with
+      | some result => obtain ⟨_, _⟩ := result; rfl
+      | none => cases applyPrim s p src env (.playPaying selector) <;> rfl
+  · intro s p src env context program planned
+    unfold permanentPlayEffects at planned
+    dsimp only at planned
+    split at planned
+    · rw [← (Prod.mk.inj (Option.some.inj planned)).2]
+      exact .permanentPlans _ _
+    · contradiction
+  · intro s p src env board events applied
+    exact onSelected_noAttach (playPaying_noAttach p) applied
 
 /-- Pay-only Play follows its actual funding plans, or resumes after the immediate play. -/
 theorem Effect.ObservedFinite.playPaying (selector : Selector) :
     (Effect.prim (.playPaying selector)).ObservedFinite :=
   .withResolutionPick _ (.playPayingDirect selector) (.playPayingDirect (.var pickVar) rfl)
     (fun _ _ _ _ impossible => by cases impossible)
+
+private theorem Effect.ObservedFinite.playToDirect (sel dest : Selector)
+    (direct : (Effect.prim (.playTo sel dest)).pickSel? = none) :
+    (Effect.prim (.playTo sel dest)).ObservedFinite := by
+  apply Effect.ObservedFinite.plannedPrimitive
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;>
+      cases permanentPlayEffects s p src env (.playTo sel dest) with
+      | some result => obtain ⟨_, _⟩ := result; rfl
+      | none => cases applyPrim s p src env (.playTo sel dest) <;> rfl
+  · intro s p src env context program planned
+    unfold permanentPlayEffects at planned
+    dsimp only at planned
+    split at planned
+    · rw [← (Prod.mk.inj (Option.some.inj planned)).2]
+      exact .cons (.planPermanentPlay _ _) .nil
+    · split at planned
+      · rw [← (Prod.mk.inj (Option.some.inj planned)).2]
+        exact .permanentPlans _ _
+      · contradiction
+  · intro s p src env board events applied
+    simp only [applyPrim] at applied
+    cases places : dest.eval s p src env with
+    | none => simp [places] at applied
+    | some locations =>
+      cases locations with
+      | nil => simp [places] at applied
+      | cons field rest =>
+        simp only [places] at applied
+        exact onSelected_noAttach (playToOrBase_noAttach p field) applied
+
+/-- Play to a Battlefield uses the actual planner or the immediate placement rule. -/
+theorem Effect.ObservedFinite.playTo (sel dest : Selector) :
+    (Effect.prim (.playTo sel dest)).ObservedFinite :=
+  .withResolutionPick _ (.playToDirect sel dest) (.playToDirect (.var pickVar) dest rfl)
+    (fun _ _ _ _ impossible => by cases impossible)
+
+/-- Banish and replay may fork a permanent play under its owner before the original Run resumes. -/
+theorem Effect.ObservedFinite.banishForReplay (id : ObjId) (replay : BanishReplay) :
+    (Effect.banishForReplay id replay).ObservedFinite := by
+  apply Effect.ObservedFinite.ofForks
+  intro s p src env more
+  change ∃ frames,
+    replayFrames s p src env id replay (banishObj p s id).2 more = frames ++ [.run p src env more] ∧
+    ∀ f ∈ frames, f.FiniteRun
+  unfold replayFrames
+  split
+  · refine ⟨[_], rfl, ?_⟩
+    intro frame member
+    obtain rfl := List.mem_singleton.mp member
+    exact ⟨_, _, _, _, rfl, .cons (.planPermanentPlay _ _) .nil⟩
+  · exact ⟨[], rfl, by simp⟩
+
+private theorem Effect.ObservedFinite.banishReplayDirect (sel : Selector) (replay : BanishReplay)
+    (direct : (Effect.prim (.banishReplay sel replay)).pickSel? = none) :
+    (Effect.prim (.banishReplay sel replay)).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  let replays := ((sel.eval s p src env).getD []).map (Effect.banishForReplay · replay)
+  refine ⟨EffectList.ofList replays, .ofList ?_, ?_⟩
+  · intro effect member
+    obtain ⟨id, _, rfl⟩ := List.mem_map.mp member
+    exact .banishForReplay id replay
+  · simp only [runEffect, direct, runEffect1, runPrimEffect, replays]
+
+/-- Each selected Unit is Banished and replayed in order after any resolution pick. -/
+theorem Effect.ObservedFinite.banishReplay (sel : Selector) (replay : BanishReplay) :
+    (Effect.prim (.banishReplay sel replay)).ObservedFinite :=
+  .withResolutionPick _ (.banishReplayDirect sel replay)
+    (.banishReplayDirect (.var pickVar) replay rfl) (fun _ _ _ _ impossible => by cases impossible)
+
+/-- An unfinished Banish replay returns the queued card to Banishment and resumes. -/
+theorem Effect.ObservedFinite.cancelBanishReplay (card : ObjId) :
+    (Effect.cancelBanishReplay card).ObservedFinite :=
+  Effect.SingleRun.observed (fun s p _ _ _ =>
+    ⟨(Riftbound.cancelBanishReplay s p card).1, (Riftbound.cancelBanishReplay s p card).2, rfl⟩)
+
+private theorem queueBanishReplays_finite (p : PlayerId) (src : ObjId) (env : Env)
+    (cards : List (PlayerId × ObjId × Option ObjId)) (s : GameState) {frame : Frame}
+    (queued : frame ∈ (queueBanishReplays p src env cards s).2.1) : frame.FiniteRun := by
+  induction cards generalizing s with
+  | nil => simp [queueBanishReplays] at queued
+  | cons replay later ih =>
+    obtain ⟨owner, card, field⟩ := replay
+    unfold queueBanishReplays at queued
+    split at queued
+    · rcases List.mem_cons.mp queued with rfl | member
+      · exact ⟨_, _, _, _, rfl, .cons (.planBanishReplay _ _) (.cons (.cancelBanishReplay _) .nil)⟩
+      · exact ih _ member
+    · exact ih s queued
+
+/-- Replays advance through single-card owners, ask an owner to order their cards, or
+queue all of the ordered plays before the controller proceeds. -/
+theorem Effect.ObservedFinite.orderBanishReplays (remaining : List (PlayerId × ObjId × Option ObjId)) :
+    ∀ ordered, (Effect.orderBanishReplays remaining ordered).ObservedFinite := by
+  induction remaining with
+  | nil =>
+    intro ordered
+    apply Effect.ObservedFinite.ofForks
+    intro s p src env more
+    exact ⟨_, rfl, fun _ member => queueBanishReplays_finite p src env ordered.reverse s member⟩
+  | cons next rest ih =>
+    obtain ⟨owner, card, field⟩ := next
+    intro ordered
+    let others := (rest.takeWhile (fun entry => entry.1 == owner)).map (·.2.1)
+    by_cases alone : others.isEmpty = true
+    · apply Effect.ObservedFinite.ofPrograms
+      intro s p src env more
+      refine ⟨.cons (.orderBanishReplays rest ((owner, card, field) :: ordered)) .nil,
+        .cons (ih _) .nil, ?_⟩
+      change (orderBanishReplayFrames p src env ((owner, card, field) :: rest) ordered more s).2.1 = _
+      unfold orderBanishReplayFrames
+      dsimp only
+      simp only [others] at alone
+      rw [ite_eq_left alone]
+      rfl
+    · apply Effect.ObservedFinite.ofDecisionOrForks
+      intro s p src env more
+      refine Or.inr ⟨.pickDo owner src env card others
+        (.recordBanishReplay p ((owner, card, field) :: rest) ordered) more, [], ?_, rfl⟩
+      change (orderBanishReplayFrames p src env ((owner, card, field) :: rest) ordered more s).2.1 = _
+      unfold orderBanishReplayFrames
+      dsimp only
+      simp only [others] at alone
+      rw [ite_eq_right alone]
+
+/-- Banish the selected group first, then start sorting its replays in seat order. -/
+theorem Effect.ObservedFinite.banishAndReplayGroup : Effect.banishAndReplayGroup.ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  let ids := env.slots.filterMap (fun | .obj id => some id | _ => none)
+  let replays := (banishReplayGroup p ids s).2.1
+  let ordered := s.pickOrder.flatMap (fun owner => replays.filter (fun replay => replay.1 == owner))
+  exact ⟨.cons (.orderBanishReplays ordered []) .nil, .cons (.orderBanishReplays ordered []) .nil, rfl⟩
 
 private theorem Effect.ObservedFinite.playAtBaseDirect (sel : Selector)
     (direct : (Effect.prim (.playAtBase sel)).pickSel? = none) :

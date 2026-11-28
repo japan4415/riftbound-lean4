@@ -43,9 +43,14 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     (fun o => { o with hiddenAt := some home, hiddenTurn := some (s.turn - 1) })
   let allowed ← play s p caress
   let (queued, _) ← (step 100 allowed ⟨.player p, .activate unit 2 ⟨0, [], none⟩ []⟩).toOption
+  let .chainPass first _ :: _ := queued.pending | none
+  let (passed, _) ← (step 100 queued ⟨.player first, .pass⟩).toOption
+  let .chainPass last _ :: _ := passed.pending | none
+  let (running, _, _) ← chainActionRunPrefix? 8 passed ⟨.player last, .pass⟩
   let redirected := settleChain { fromEnd := some 0 } 18 queued
   let arrived ← (redirected.unitsAtOf away p).head?
-  return (redirected.obj? arrived).any (fun o => o.buffed && o.fromHidden) &&
+  return generatedRunsSupported running &&
+    (redirected.obj? arrived).any (fun o => o.buffed && o.fromHidden) &&
     (redirected.unitsAtOf home p).isEmpty
 
 -- When a single instruction plays several Unit tokens, the grant buffs the first.
