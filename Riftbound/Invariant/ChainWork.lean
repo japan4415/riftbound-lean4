@@ -32,9 +32,9 @@ theorem advance_finish_chain_item_with_adds {s : GameState} {item : ObjId} {rest
     let result := finishItem s item
     ∃ t used events, 0 < used ∧ AdvancePrefix s t used events ∧
       t.WF ∧ t.cards = s.cards ∧
-      ObservedWorkStack (finishedItemFrames result.1 ++ rest) t.pending := by
+      ObservedWorkStack (finishedItemFrames result.1 rest ++ rest) t.pending := by
   let result := finishItem s item
-  let raw := { result.1 with pending := finishedItemFrames result.1 ++ rest }
+  let raw := { result.1 with pending := finishedItemFrames result.1 rest ++ rest }
   have step : microStep0 s = some (raw, result.2) := by
     simp only [microStep0, pending, raw, result]
   have known : raw.cards = s.cards := by
@@ -64,12 +64,12 @@ theorem step_chainPass_last_with_adds {s : GameState} {p : PlayerId} {passes : N
 observed along the way. -/
 theorem advance_finished_item_until {s : GameState} {item : ObjId} {rest : List Frame}
     (wf : s.WF) (reads : MightRead.database s.cards) (pending : s.pending = .finishSpell item :: rest)
-    (keeps : List Frame → Prop) (base : keeps (afterItem (finishItem s item).1 ++ rest))
+    (keeps : List Frame → Prop) (base : keeps (afterFinishedItem (finishItem s item).1 rest ++ rest))
     (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s keeps := by
-  let next := afterItem (finishItem s item).1 ++ rest
+  let next := afterFinishedItem (finishItem s item).1 rest ++ rest
   let result := finishItem s item
-  let raw := { result.1 with pending := finishedItemFrames result.1 ++ rest }
+  let raw := { result.1 with pending := finishedItemFrames result.1 rest ++ rest }
   let cleanupContinuation := ResolutionPrefix [.cleanup] keeps
   have step : microStep0 s = some (raw, result.2) := by simp only [microStep0, pending, raw, result]
   have cards : raw.cards = s.cards := by
@@ -105,7 +105,7 @@ theorem advance_finish_chain_until_decision {s : GameState} {item : ObjId}
     (front : ∀ f, original.head? = some f → f.isResolution = false ∧ ∀ q, f ≠ .triggers q) :
     AdvanceTo s (· = original) := by
   let finished := (finishItem s item).1
-  have reaches (base : List Frame) (waiting : TriggerWorkTail base (afterItem finished ++ rest))
+  have reaches (base : List Frame) (waiting : TriggerWorkTail base (afterFinishedItem finished rest ++ rest))
       (nonresolution : ∀ f, base.head? = some f → f.isResolution = false ∧ ∀ q, f ≠ .triggers q) :
       AdvanceTo s (· = base) :=
     (advance_finished_item_until wf reads pending (TriggerWorkTail base) waiting
@@ -114,15 +114,15 @@ theorem advance_finish_chain_until_decision {s : GameState} {item : ObjId}
   cases nextCard : (finished.zone .chain).head? with
   | none =>
     apply reaches original _ front
-    simpa only [afterItem, nextCard, List.nil_append] using tracks
+    simpa [afterFinishedItem, afterItem, nextCard] using tracks
   | some card =>
     by_cases deferred : (finished.pendingSpell card).isSome = true
     · let p := ((finished.obj? card).map (·.controller)).getD (finished.active.getD ⟨0⟩)
       let frame := Frame.run p card {} (.cons (.finalizeLimitedSpell card) .nil)
       let keeps := ResolutionPrefix [frame] (TriggerWorkTail original)
-      have base : keeps (afterItem finished ++ rest) := by
+      have base : keeps (afterFinishedItem finished rest ++ rest) := by
         refine ⟨rest, ?_, tracks⟩
-        simp only [afterItem, nextCard, deferred, ite_true, frame, p]
+        simp [afterFinishedItem, afterItem, nextCard, deferred, frame, p]
       have finishedItem :=
         advance_finished_item_until wf reads pending keeps base (fun _ route q ne => route.insert
           (fun _ member => (List.mem_singleton.mp member).symm ▸ rfl)
@@ -131,22 +131,25 @@ theorem advance_finish_chain_until_decision {s : GameState} {item : ObjId}
       intro t safe known tracked
       obtain ⟨_, stack, queued⟩ := tracked
       exact advance_limited_until_decision safe known stack queued front
-    · let base := .chainPass finished.chainPrioritySeat 0 :: rest
-      have exactBase : afterItem finished ++ rest = base := by
-        simp only [afterItem, nextCard, ite_eq_right deferred, base, List.cons_append, List.nil_append]
-      have frontOfBase : ∀ f, base.head? = some f → f.isResolution = false ∧ ∀ q, f ≠ .triggers q := by
-        intro f head
-        obtain rfl := Option.some.inj head
-        exact ⟨rfl, by intro q h; cases h⟩
-      obtain ⟨t, used, events, path, ready | ⟨atBase, _, _⟩⟩ := reaches base (Or.inl exactBase) frontOfBase
-      · exact ⟨t, used, events, path, Or.inl ready⟩
-      · have ready : t.preparePriority.pending.head?.all (fun f => !f.isWork) = true := by
-          apply GameState.prepared_idle_of_nonpriority (by rw [atBase]; rfl)
-          intro p tail equal
-          have impossible := atBase.symm.trans equal
-          change Frame.chainPass finished.chainPrioritySeat 0 :: rest = .priority p :: tail at impossible
-          cases impossible
-        exact ⟨t, used, events, path, Or.inl ready⟩
+    · by_cases waiting : queuedTriggersNext rest = true
+      · apply reaches original _ front
+        simpa [afterFinishedItem, afterItem, nextCard, deferred, waiting] using tracks
+      · let base := .chainPass finished.chainPrioritySeat 0 :: rest
+        have exactBase : afterFinishedItem finished rest ++ rest = base := by
+          simp [afterFinishedItem, afterItem, nextCard, deferred, waiting, base]
+        have frontOfBase : ∀ f, base.head? = some f → f.isResolution = false ∧ ∀ q, f ≠ .triggers q := by
+          intro f head
+          obtain rfl := Option.some.inj head
+          exact ⟨rfl, by intro q h; cases h⟩
+        obtain ⟨t, used, events, path, ready | ⟨atBase, _, _⟩⟩ := reaches base (Or.inl exactBase) frontOfBase
+        · exact ⟨t, used, events, path, Or.inl ready⟩
+        · have ready : t.preparePriority.pending.head?.all (fun f => !f.isWork) = true := by
+            apply GameState.prepared_idle_of_nonpriority (by rw [atBase]; rfl)
+            intro p tail equal
+            have impossible := atBase.symm.trans equal
+            change Frame.chainPass finished.chainPrioritySeat 0 :: rest = .priority p :: tail at impossible
+            cases impossible
+          exact ⟨t, used, events, path, Or.inl ready⟩
 
 /-- Finish an item and resolve deferred declarations before reaching the next decision. -/
 theorem advance_finish_chain_to_decision {s : GameState} {item : ObjId}

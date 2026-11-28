@@ -7321,17 +7321,34 @@ def finishItem (s : GameState) (item : ObjId) : GameState × List Event :=
     else (s, [])
   | none => (s, [])
 
+/-- Whether ordinary triggers are next once the current Chain item finishes. -/
+def queuedTriggersNext : List Frame → Bool
+  | .triggers _ :: _ => true
+  | _ => false
+
+/-- Continue with the queued triggers before giving priority to respond to the remaining Chain
+(CR 334, 337, 340.4). Trigger finalization supplies the Chain decision when it finishes. -/
+def afterFinishedItem (s : GameState) (rest : List Frame) : List Frame :=
+  let continuation := afterItem s
+  if queuedTriggersNext rest then
+    continuation.filter (fun | .chainPass .. => false | _ => true)
+  else continuation
+
 /-- After an item leaves the Chain, run Cleanup before continuing the Chain. -/
-def finishedItemFrames (s : GameState) : List Frame :=
-  .cleanup :: afterItem s
+def finishedItemFrames (s : GameState) (rest : List Frame) : List Frame :=
+  .cleanup :: afterFinishedItem s rest
 
 /-- Cleanup and continuing the Chain consist of play frames. -/
-theorem finishedItemFrames_mem {s : GameState} {f : Frame}
-    (hf : f ∈ finishedItemFrames s) : f.isPlay = true := by
+theorem finishedItemFrames_mem {s : GameState} {rest : List Frame} {f : Frame}
+    (hf : f ∈ finishedItemFrames s rest) : f.isPlay = true := by
   unfold finishedItemFrames at hf
   rcases List.mem_cons.mp hf with rfl | hn
   · rfl
-  · exact afterItem_mem hn
+  · apply afterItem_mem (s := s)
+    unfold afterFinishedItem at hn
+    split at hn
+    · exact (List.mem_filter.mp hn).1
+    · exact hn
 
 /-- Finishing an item either changes nothing, moves a Spell, or removes an ability. -/
 theorem finishItem_cases (s : GameState) (item : ObjId) :
