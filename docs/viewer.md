@@ -227,6 +227,7 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 - Spell による撃破がどの席に帰属したかは `{"killedBySpell":{"seat":{"n":0}}}` で照合できる。たとえば Imperial Decree が解決したダメージ誘発で Unit を倒すと、その Spell を使った席が記録される。
 - 装着の前に支払った消耗を照合するには、`eventsInOrder.events` に `{"exhaustedCard":{"card":{"code":"RAD-011"}}}`、`{"attachedCards":{"gear":{"code":"RAD-150"},"unit":{"code":"SFD-092"}}}` をこの順で入れる。同じ手で消耗が起き、指定した Equipment が指定した Unit に装着されたことを確認できる。
 - プレイしたカードのコードも観測できた場合は `playedCardCode` または `playedTokenCode` に `seat` と `card` を入れる。たとえば `{"playedCardCode":{"seat":{"n":0},"card":{"code":"OGN-001"}}}` で、席0がそのカードをプレイしたことを照合できる。
+- 山札から公開されたカードは `revealedCardCode` に山札の持ち主の `seat` と `card` を指定する。追放は `banishedCardCode` に実行した `actor`、札の持ち主 `owner`、`card` を指定する。カードコードが分からない追放は `banished` に `actor` と `owner` を入れる。これらを `playedCardCode` と同じ `events` に並べると、1手の中で公開、追放、プレイが起きた順番まで照合できる。
 
 `record` と `verify` は、指定した観測を全て照合する。不一致は最初に食い違ったゲーム、手番号、項目、期待値と再生結果を示す。`inspect` は再生できた手までを照合し、そのゲームの照合済み件数と後の手に残った件数を `checkedObservations` と `pendingObservations` に出す。
 

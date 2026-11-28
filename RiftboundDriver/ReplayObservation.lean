@@ -93,7 +93,7 @@ private def ReplayUnitMarker.onUnit (object : Object) : ReplayUnitMarker → Boo
   | .buffed => object.buffed
   | .stunned => object.stunned
 
-/-- Public events that can be identified without card faces or engine object IDs. -/
+/-- Public events identified by seats and visible card codes, without engine object IDs. -/
 inductive ReplayPublicEvent where
   /-- The seat drew one card. -/
   | drew (seat : PlayerId)
@@ -101,6 +101,12 @@ inductive ReplayPublicEvent where
   | discarded (seat : PlayerId)
   /-- The seat recycled one or more cards. -/
   | recycled (seat : PlayerId)
+  /-- The card with this printed code was revealed from this seat's deck. -/
+  | revealedCardCode (seat : PlayerId) (card : CardId)
+  /-- One card was banished, with the acting seat and the card's owner. -/
+  | banished (actor owner : PlayerId)
+  /-- The card with this printed code was banished. -/
+  | banishedCardCode (actor owner : PlayerId) (card : CardId)
   /-- The seat finalized playing a card. -/
   | playedCard (seat : PlayerId)
   /-- The seat finalized playing the card with this printed code. -/
@@ -156,6 +162,9 @@ private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option Gam
   | .drew p => some (.drew p)
   | .discarded p .. => some (.discarded p)
   | .recycled p => some (.recycled p)
+  | .revealed p id => (replayEventCard s before moves id).map (.revealedCardCode p)
+  | .banished actor owner id => some ((replayEventCard s before moves id).elim
+      (.banished actor owner) (.banishedCardCode actor owner))
   | .played p id => some ((replayEventCard s before moves id).elim (.playedCard p) (.playedCardCode p))
   | .tokenPlayed p id => some ((replayEventCard s before moves id).elim (.playedToken p) (.playedTokenCode p))
   | .buffedBy _ p => some (.buffedUnit p)
@@ -179,6 +188,7 @@ private def ReplayPublicEvent.covers (actual expected : ReplayPublicEvent) : Boo
   match actual, expected with
   | .playedCardCode p _, .playedCard q | .playedTokenCode p _, .playedToken q |
     .diedCard p _, .died q => p == q
+  | .banishedCardCode p owner _, .banished q expectedOwner => p == q && owner == expectedOwner
   | .damagedCard _ actual, .damaged expected => actual == expected
   | _, _ => actual == expected
 

@@ -309,6 +309,34 @@ meta def traceOf (seed turns : Nat) : String :=
     !check [.playedCardCode p (cid "OGN-001")] && !check [.drew s.you, .playedCard p] &&
     !check [.playedCard p, .playedCardCode p (cid "OGN-051")] : Option Bool).getD false
 
+-- A public deck reveal, Banish and Play remain identifiable through both changes of ID.
+#guard (do
+  let s ← lab
+  let actor := s.me
+  let owner := s.you
+  let (s, first) ← put s owner "OGN-004" .mainDeck
+  let (s, unit) ← put s owner "OGN-051" .mainDeck
+  let (s, privateCard) ← put s owner "OGN-001" .mainDeck
+  let (banishment, banish) := banishObj actor s unit
+  let banished ← banishedPlayId banish
+  let base := Zone.player actor .base
+  let (after, played) ← moveObj banishment banished base
+  let events := [Event.lookedAt owner privateCard, .revealed owner first, .revealed owner unit] ++
+    banish ++ [.moved banished played base, .played actor played]
+  let firstReveal := ReplayPublicEvent.revealedCardCode owner (cid "OGN-004")
+  let card := cid "OGN-051"
+  let reveal := ReplayPublicEvent.revealedCardCode owner card
+  let banishCard := ReplayPublicEvent.banishedCardCode actor owner card
+  let play := ReplayPublicEvent.playedCardCode actor card
+  let check (sequence : List ReplayPublicEvent) :=
+    (ReplayObservation.checkAt [{ checkpoint := 1, facts := [.eventsInOrder sequence] }]
+      1 after events).isOk
+  return check [firstReveal, reveal, banishCard, play] && check [.banished actor owner, play] &&
+    !check [firstReveal, banishCard, reveal, play] && !check [reveal, play, banishCard] &&
+    !check [.banishedCardCode owner actor card] && !check [.banishedCardCode actor owner (cid "OGN-004")] &&
+    !check [.revealedCardCode actor card] && !check [.revealedCardCode owner (cid "OGN-001")]
+    : Option Bool).getD false
+
 -- Lethal damage and death remain identifiable after the Unit gets a new Trash ID.
 #guard (do
   let s ← lab
