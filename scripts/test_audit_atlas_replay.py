@@ -2,7 +2,7 @@ import unittest
 from copy import deepcopy
 
 from audit_atlas_replay import (
-    ReplayGraph, apply_manual_restorations, audit, audit_timeline, extract_hides, extract_mulligan_answers, extract_observations,
+    ReplayGraph, apply_manual_restorations, audit, audit_timeline, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
     extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
@@ -621,7 +621,7 @@ class AtlasReplayAuditTest(unittest.TestCase):
     def test_standard_move_carries_gear_with_the_same_physical_attachment(self):
         field = "Veiled Temple"
         unit = {"id": "host", "name": "K'Sante, Courageous", "cardCode": "RAD-086", "type": "unit", "exhausted": False}
-        gear = {"id": "edge", "cardCode": "SFD-139", "type": "gear", "exhausted": False, "attachedToCardId": "host"}
+        gear = {"id": "edge", "name": "Edge of Night", "cardCode": "SFD-139", "type": "gear", "exhausted": False, "attachedToCardId": "host"}
         other = {**gear, "id": "other"}
         arriving = {"battlefieldB": [{**unit, "exhausted": True}, gear]}
         arriving_ally = {"battlefieldB": [other]}
@@ -641,13 +641,16 @@ class AtlasReplayAuditTest(unittest.TestCase):
                 "chainEntries": chain, "log": log,
             }
 
+        pre_gear = {key: value for key, value in gear.items() if key != "attachedToCardId"}
+        unequipped = state({"base": [pre_gear], "battlefieldA": [unit]}, {"battlefieldA": [other]}, [])
         before = state({"battlefieldA": [unit, gear]}, {"battlefieldA": [other]}, [])
         after = state(arriving, arriving_ally, [record])
         replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
-            {"state": before}, {"actionType": "move_card", "actorPlayerId": "actor", "state": after},
+            {"state": unequipped}, {"actionType": "equip_card", "actorPlayerId": "actor", "state": before},
+            {"actionType": "move_card", "actorPlayerId": "actor", "state": after},
         ]}}
         align = {"seats": [{"source": i, "target": i} for i in (0, 1)],
-                 "battlefields": {"battlefieldA": 0, "battlefieldB": 1}, "moves": [{"frames": [1]}]}
+                 "battlefields": {"battlefieldA": 0, "battlefieldB": 1}, "moves": [{"frames": [2]}]}
         [moved] = extract_standard_moves(replay, align)
         [answer] = moved["answers"]
         self.assertIn("already attached Gear", answer["inferredStandardMove"]["evidence"])
@@ -664,6 +667,11 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source Chain Gear must already be attached"):
             extract_standard_moves(replay, align)
         chain[0]["sourceCardId"] = "edge"
+        recent = [{**chain[0], "id": "different-entry"}]
+        before["chainEntries"] = after["chainEntries"] = recent
+        with self.assertRaisesRegex(ValueError, "source Chain Gear has no recorded Equip"):
+            extract_standard_moves(replay, align)
+        before["chainEntries"] = chain
         after["chainEntries"] = []
         with self.assertRaisesRegex(ValueError, "source Chain must be present and unchanged"):
             extract_standard_moves(replay, align)
@@ -671,6 +679,55 @@ class AtlasReplayAuditTest(unittest.TestCase):
         arriving["battlefieldB"][-1] = {**gear, "attachedToCardId": "different-host"}
         with self.assertRaisesRegex(ValueError, "all attached Gear must move"):
             extract_standard_moves(replay, align)
+
+    def test_extract_equip_binds_rune_gear_and_recipient(self):
+        rune = {"id": "chaos", "cardCode": "OGN-166", "exhausted": True}
+        unit = {"id": "host", "name": "K'Sante, Courageous", "cardCode": "RAD-086", "type": "unit", "exhausted": False}
+        gear = {"id": "edge", "name": "Edge of Night", "cardCode": "SFD-139", "type": "gear", "exhausted": False}
+        attached = {**gear, "attachedToCardId": "host"}
+        chain = [{"id": "equip", "sourceCardId": "edge", "byPlayerId": "actor", "fromZone": "base",
+                  "card": {"cardCode": "SFD-139", "type": "gear"}}]
+        base = {"base": [gear, unit], "runeArea": [rune], "runeDeck": [], "floatingEnergy": 0, "floatingPower": 0}
+        funded = {**base, "runeArea": [], "runeDeck": [rune]}
+        after = {**funded, "base": [unit, attached]}
+        payment = {"id": "pay", "authorPlayerId": "actor", "actionKind": "resource", "text": "Player recycled 1 Chaos rune."}
+        equip = {"id": "attach", "authorPlayerId": "actor", "actionKind": "board",
+                 "text": "Player equipped Edge of Night to K'Sante, Courageous."}
+
+        def frame(action, board, log):
+            return {"actionType": action, "actorPlayerId": "actor", "state": {
+                "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 1,
+                "players": [{"seat": 0, "id": "actor", "board": board}], "chainEntries": chain, "log": log,
+            }}
+
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+            frame("earlier", base, []), frame("rune_batch", funded, [payment]), frame("equip_card", after, [equip, payment]),
+        ]}}
+        anchors = {"seats": [{"source": 0, "target": 1}],
+                   "plays": [{"paymentFrame": 1, "equipFrame": 2, "top": "first", "ability": 1}]}
+        [result] = extract_equips(replay, anchors)
+        recycle, activation = result["answers"]
+        self.assertTrue(recycle["inferredCardPick"]["choice"]["exhausted"])
+        use = activation["inferredAbilityUse"]["activation"]
+        self.assertEqual(use["source"]["card"], {"code": "SFD-139"})
+        self.assertEqual(use["payment"], {"energy": 0, "power": ["chaos"]})
+        self.assertEqual(use["targets"][0]["card"], {"code": "RAD-086"})
+        self.assertEqual(result["facts"][-1], {"unitAttachments": {
+            "controller": {"n": 1}, "place": "base",
+            "units": [{"unit": {"code": "RAD-086"}, "attached": [{"code": "SFD-139"}]}],
+        }})
+
+        payment["text"] = "Player recycled 1 Fury rune."
+        with self.assertRaisesRegex(ValueError, "recycled Rune domains disagree"):
+            extract_equips(replay, anchors)
+        payment["text"] = "Player recycled 1 Chaos rune."
+        equip["text"] = "Player equipped Edge of Night to another Unit."
+        with self.assertRaisesRegex(ValueError, "Equip log must identify"):
+            extract_equips(replay, anchors)
+        equip["text"] = "Player equipped Edge of Night to K'Sante, Courageous."
+        after["base"] = [unit, {**attached, "attachedToCardId": "different-host"}]
+        with self.assertRaisesRegex(ValueError, "Equip must attach"):
+            extract_equips(replay, anchors)
 
     def test_unit_placement_keeps_payment_and_source_zone(self):
         unit = {"id": "unit", "cardCode": "OGN-013", "type": "unit", "exhausted": False}

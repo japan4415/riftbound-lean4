@@ -214,7 +214,9 @@ Unitを出した直後、消耗させたRuneがすべて戻り、別のRuneを�
 
 Standard Moveの記録には、`--move-answers ALIGNMENT.json` を使える。`seats` と `battlefields` の対応付けに加え、`moves` に `{"frames": [221, 223]}` のような行を指定する。1フレームならUnit単体の移動、複数なら同じ移動先へのグループ移動として、Leanで照合する推定 `answers` を出力する。移動の前後で、同じUnitが移動先に消耗状態で着いたことを確かめる。グループ移動の途中でBaseに出たトークンは、移動前からいたUnitと識別子で区別する。`facts` は移動先、`postTriggerFacts` は誘発効果が解決した後のBaseに残るトークンの照合に使える。
 
-Unitと一緒に装備が移動した場合は、装備の識別子と装備先が前後で同じことも確認し、`facts` に移動先の装備を出力する。同名の装備が複数あれば枚数も照合する。Standard MoveやHideの間に元ログのChain表示にGearが残っていても、同じGearがそのすべてのフレームで盤面のUnitに装備済みと確認できれば取り込める。
+Unitと一緒に装備が移動した場合は、装備の識別子と装備先が前後で同じことも確認し、`facts` に移動先の装備を出力する。同名の装備が複数あれば枚数も照合する。Standard MoveやHideの間に元ログのChain表示にGearが残っている場合は、同じChain項目が載ったままの `equip_card` までさかのぼり、そのGearが盤面で装備されたことを確認する。
+
+RuneのRecycleでPowerを支払うEquipには、`--equip-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame` と、その直後の `equipFrame`、Rune Deckの向き `top`、Leanでの能力番号 `ability` を指定する。枚数とドメインをログおよびRune Deckの変化に照らし、Gearと装備先は前後の盤面と装備ログで確認する。BattlefieldにあるGearや装備先には `battlefields` の対応付けを使う。出力の `answers` はRuneのRecycleとEquipの起動を表し、`facts` は解決後のRuneと装備の照合に使える。
 
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 

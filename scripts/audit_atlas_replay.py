@@ -1338,34 +1338,88 @@ def visible_card_type(card: dict, kind: str) -> bool:
     return str(card.get("type")).lower() == kind and not card.get("hidden", False)
 
 
-def check_chain_before_board_action(graph: ReplayGraph, states: list[dict], actor: str,
-                                    catalog: ObservationCardCatalog, label: str) -> bool:
+def board_equip(before: dict, after: dict, source: int, label: str) -> tuple[str, str]:
+    changed = [key for key in before if before[key] != after.get(key)]
+    if before.keys() != after.keys() or len(changed) != 1:
+        raise ValueError(f"{label}: Equip must change exactly one physical Board occupant")
+    [identity] = changed
+    owner, _, gear = before[identity]
+    _, destination, updated = after[identity]
+    target = updated.get("attachedToCardId")
+    host_owner, site, host = before.get(target, (None, None, {})) if isinstance(target, str) else (None, None, {})
+    if (owner != source or host_owner != source or site != destination
+            or not visible_card_type(gear, "gear") or not visible_card_type(host, "unit")
+            or target == gear.get("attachedToCardId")
+            or after[identity] != (source, site, {**gear, "attachedToCardId": target})):
+        raise ValueError(f"{label}: Equip must attach the same visible Gear to a different visible Unit")
+    gear_name, host_name = gear.get("name"), host.get("name")
+    if not isinstance(gear_name, str) or not isinstance(host_name, str):
+        raise ValueError(f"{label}: Equip must identify its Gear and Unit by name")
+    return identity, target
+
+
+def gear_chain_key(graph: ReplayGraph, ref: object, catalog: ObservationCardCatalog) -> tuple | None:
+    entry = graph.object(ref) or {}
+    card = graph.object(entry.get("card")) or {}
+    key = tuple(entry.get(field) for field in ("id", "sourceCardId", "byPlayerId"))
+    if (all(isinstance(field, str) and field for field in key) and entry.get("fromZone") == "base"
+            and visible_card_type(card, "gear") and (code := catalog.identify(card)) is not None):
+        return (*key, code)
+    return None
+
+
+def has_recorded_attachment(graph: ReplayGraph, frames: list, start: int, entry: tuple, target: str,
+                            owner: int, catalog: ObservationCardCatalog, label: str) -> bool:
+    _, identity, actor, code = entry
+    state = frame_state(graph, frames, start)
+    board = recorded_board(graph, state, label)
+    for position in range(start, 0, -1):
+        prior = frame_state(graph, frames, position - 1)
+        if not any(gear_chain_key(graph, ref, catalog) == entry for ref in graph.array(prior.get("chainEntries")) or []):
+            return False
+        prior_board = recorded_board(graph, prior, label)
+        old_owner, _, old_gear = prior_board.get(identity, (None, None, {}))
+        if old_owner != owner or not visible_card_type(old_gear, "gear") or catalog.identify(old_gear) != code:
+            return False
+        if old_gear.get("attachedToCardId") != target:
+            frame = graph.object(frames[position]) or {}
+            if (frame.get("actionType"), frame.get("actorPlayerId")) != ("equip_card", actor):
+                return False
+            return board_equip(prior_board, board, owner, label) == (identity, target)
+        board = prior_board
+    return False
+
+
+def check_chain_before_board_action(graph: ReplayGraph, frames: list, start: int, states: list[dict], actor: str,
+                                    catalog: ObservationCardCatalog, label: str, *, equipping: str | None = None) -> bool:
     chains = [graph.array(state.get("chainEntries")) for state in states]
     keys = TimelineKeys(graph)
     if chains[0] is None or any(chain is None or keys.key(chain) != keys.key(chains[0]) for chain in chains[1:]):
         raise ValueError(f"{label}: the source Chain must be present and unchanged")
     entries = {}
     for ref in chains[0]:
-        entry = graph.object(ref) or {}
-        card = graph.object(entry.get("card")) or {}
-        identity = entry.get("sourceCardId")
-        if (entry.get("byPlayerId") != actor or entry.get("fromZone") != "base" or not visible_card_type(card, "gear")
-                or not isinstance(identity, str) or not identity or identity in entries
-                or (code := catalog.identify(card)) is None):
+        entry = gear_chain_key(graph, ref, catalog)
+        if entry is None or entry[2] != actor or entry[1] in entries:
             raise ValueError(f"{label}: the source Chain contains an unresolved item")
-        entries[identity] = code
+        entries[entry[1]] = entry
     if not entries:
         return False
-    for state in states:
+    if equipping is not None and set(entries) != {equipping}:
+        raise ValueError(f"{label}: the source Chain must only show the Gear being equipped")
+    for offset, state in enumerate(states):
         players = seat_players(graph, state)
         board = recorded_board(graph, state, label)
-        for identity, code in entries.items():
+        for identity, entry in entries.items():
+            if identity == equipping and offset < len(states) - 1:
+                continue
             owner, site, gear = board.get(identity, (None, None, {}))
             target = gear.get("attachedToCardId")
             _, host_site, host = board.get(target, (None, None, {})) if isinstance(target, str) else (None, None, {})
             if (players.get(owner, {}).get("id") != actor or not visible_card_type(gear, "gear")
-                    or catalog.identify(gear) != code or site != host_site or not visible_card_type(host, "unit")):
+                    or catalog.identify(gear) != entry[3] or site != host_site or not visible_card_type(host, "unit")):
                 raise ValueError(f"{label}: the source Chain Gear must already be attached on the Board")
+            if offset == 0 and not has_recorded_attachment(graph, frames, start, entry, target, owner, catalog, label):
+                raise ValueError(f"{label}: the source Chain Gear has no recorded Equip for this entry")
     return True
 
 
@@ -1424,7 +1478,7 @@ def extract_standard_moves(raw: object, anchors: object) -> list[dict]:
         label = f"RiftAtlas Standard Move at frames {first}–{last}"
         check_payment_zones(graph, boards, label, ("legend", "hand", "champion", "deck", "trash", "banished", "runeArea", "runeDeck"),
                             ("floatingEnergy", "floatingPower"))
-        if check_chain_before_board_action(graph, states, actor, catalog, label):
+        if check_chain_before_board_action(graph, frames, first - 1, states, actor, catalog, label):
             label += "; the source Chain still shows already attached Gear"
         seat = {"n": target}
         base = {"player": {"p": seat, "k": "base"}}
@@ -1500,24 +1554,36 @@ def extract_standard_moves(raw: object, anchors: object) -> list[dict]:
         }
         item = {"frames": indices, "answers": answers, "facts": [fact]}
         if carried_gear:
-            attachments = []
-            by_host = {}
-            for _, _, gear in snapshots[-1].values():
-                host = gear.get("attachedToCardId")
-                if isinstance(host, str):
-                    by_host.setdefault(host, []).append(catalog.identify(gear) or token_code(catalog, gear))
-            for card, code in zip(raw_units, codes, strict=True):
-                attached = by_host.get(card["id"], [])
-                if None in attached:
-                    raise ValueError(f"{label}: the destination has an unidentified attachment")
-                attachments.append({"unit": {"code": code}, "attached": [{"code": gear} for gear in attached]})
-            item["facts"].append({"unitAttachments": {"controller": seat, "place": place, "units": attachments}})
+            item["facts"].append(attachment_fact(snapshots[-1], source, destination, seat, place, catalog, label))
         if tokens:
             remaining = source_zone(graph, boards[-1], "base", label).values()
             cards = [{"code": code} for card in remaining if (code := token_code(catalog, card)) in tokens]
             item["postTriggerFacts"] = [{"zoneContains": {"zone": base, "cards": cards}}]
         report.append(item)
     return report
+
+
+def attachment_fact(board: dict, source: int, zone: str, seat: dict, place: str | dict,
+                    catalog: ObservationCardCatalog, label: str) -> dict:
+    by_host = {}
+    for _, site, card in board.values():
+        if isinstance(host := card.get("attachedToCardId"), str):
+            by_host.setdefault(host, []).append((site, card))
+    units = []
+    for identity, (owner, site, unit) in board.items():
+        if owner != source or site != zone or not visible_card_type(unit, "unit"):
+            continue
+        code = catalog.identify(unit) or token_code(catalog, unit)
+        if code is None:
+            raise ValueError(f"{label}: an attached Unit has no catalog identity")
+        attached = []
+        for gear_site, gear in by_host.get(identity, []):
+            gear_code = catalog.identify(gear) or token_code(catalog, gear)
+            if gear_site != zone or not visible_card_type(gear, "gear") or gear_code is None:
+                raise ValueError(f"{label}: the destination has an unidentified or misplaced attachment")
+            attached.append({"code": gear_code})
+        units.append({"unit": {"code": code}, "attached": attached})
+    return {"unitAttachments": {"controller": seat, "place": place, "units": units}}
 
 
 def showdown_before_payment(graph: ReplayGraph, frames: list, states: list[dict], seats: dict[int, int],
@@ -1583,6 +1649,58 @@ def board_target_reference(graph: ReplayGraph, state: dict, seats: dict[int, int
         field, _ = selected_field(graph, players, seats, lanes[zone], catalog, label)
         location = {"battlefield": field}
     return {"card": {"code": code}, "location": location, "exhausted": exhausted}
+
+
+def extract_equips(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats, catalog = source_seats(anchors), observation_card_catalog()
+    lanes = source_battlefield_zones(anchors, seats)
+    plays = anchors.get("plays")
+    if not isinstance(plays, list) or not plays:
+        raise ValueError("the alignment needs at least one Equip")
+    used, report = set(), []
+    for row in plays:
+        if not isinstance(row, dict):
+            raise ValueError("Equip alignments must be JSON objects")
+        pay, equip, top, ability = (row.get(key) for key in ("paymentFrame", "equipFrame", "top", "ability"))
+        if (not all(natural(index) for index in (pay, equip, ability)) or not 0 < pay < equip < len(frames)
+                or equip != pay + 1 or top not in ("first", "last") or used.intersection((pay, equip))):
+            raise ValueError("Equip needs distinct consecutive payment and Equip frames, Rune Deck orientation, and an ability index")
+        used.update((pay, equip))
+        actor, states, boards, target = payment_sequence(graph, frames, seats, pay, equip, "equip_card", "Equip", "rune_batch")
+        label = f"RiftAtlas Equip at frames {pay}–{equip}"
+        source = next(seat for seat in seats if seats[seat] == target)
+        seat = {"n": target}
+        check_payment_zones(graph, boards, label, ("legend", "hand", "champion", "deck", "trash", "banished"))
+        earlier, funded, after = (recorded_board(graph, state, label) for state in states)
+        if earlier != funded:
+            raise ValueError(f"{label}: Rune payment must keep the Board unchanged")
+        identity, host = board_equip(funded, after, source, label)
+        names = funded[identity][2]["name"], funded[host][2]["name"]
+        log = actor_log_entry(graph, actor, states[1], states[2], label, "board")
+        if not log.endswith(f" equipped {names[0]} to {names[1]}."):
+            raise ValueError(f"{label}: the Equip log must identify the same Gear and Unit")
+        check_chain_before_board_action(graph, frames, pay - 1, states, actor, catalog, label, equipping=identity)
+        payment = actor_log_entry(graph, actor, states[0], states[1], label)
+        match = re.fullmatch(r".+ recycled ([1-9]\d*) (Fury|Calm|Mind|Body|Chaos|Order) runes?\.", payment)
+        if match is None:
+            raise ValueError(f"{label}: the resource log must identify a recycled Rune payment")
+        amount, domain = int(match[1]), match[2].lower()
+        answers, facts = rune_payment_from_zones(graph, boards, top, catalog, 0, Counter({domain: amount}), seat, label)
+        source_ref, host_ref = (board_target_reference(graph, states[0], seats, lanes, key, catalog, label)
+                                for key in (identity, host))
+        answers.append({"inferredAbilityUse": {"activation": {
+            "seat": seat, "kind": "activated", "ability": ability, "source": source_ref, "targets": [host_ref],
+            "payment": {"energy": 0, "power": [domain] * amount},
+        }, "evidence": label}})
+        zone = after[host][1]
+        place = "base" if zone == "base" else host_ref["location"]
+        facts.append(attachment_fact(after, source, zone, seat, place, catalog, label))
+        report.append({"frames": [pay, equip], "answers": answers, "facts": facts})
+    return report
 
 
 def recorded_spell_targets(graph: ReplayGraph, frames: list, actor: str, seats: dict[int, int], lanes: dict[str, int], declaration: int,
@@ -1985,7 +2103,7 @@ def extract_hides(raw: object, anchors: object) -> list[dict]:
         check_payment_zones(graph, boards[:2], label, ("hand", *ATLAS_BATTLEFIELD_ZONES))
         check_payment_zones(graph, boards[:4], label, ("base",))
         check_payment_zones(graph, boards[1:], label, ("runeArea", "runeDeck"))
-        stale_gear = check_chain_before_board_action(graph, states, actor, catalog, label)
+        stale_gear = check_chain_before_board_action(graph, frames, pay - 1, states, actor, catalog, label)
         zone, identity, card = hide_placement(graph, boards[1:4], label)
         original = catalog.identify(card)
         if original is None:
@@ -2045,6 +2163,8 @@ def main() -> None:
                          help="extract a paid Hide and an optional immediate correction of the hidden card")
     options.add_argument("--move-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a single Standard Move or Units traveling together")
+    options.add_argument("--equip-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract a recorded Rune-powered Equip and its attachment")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
@@ -2075,6 +2195,9 @@ def main() -> None:
         elif args.move_answers is not None:
             anchors = json.loads(args.move_answers.read_text(encoding="utf-8"))
             report = extract_standard_moves(raw, anchors)
+        elif args.equip_answers is not None:
+            anchors = json.loads(args.equip_answers.read_text(encoding="utf-8"))
+            report = extract_equips(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)
