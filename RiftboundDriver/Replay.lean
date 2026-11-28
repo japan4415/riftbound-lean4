@@ -2027,6 +2027,43 @@ structure ReplayInspectionFailure where
   message : String
 deriving ToJson
 
+/-- The alternatives to compare at the first missing answer. -/
+inductive ReplayNextCandidates where
+  /-- Use the engine's enumerated player answers. -/
+  | automatic
+  /-- Try the declarations supplied by the source, including recorded chance or rulings. -/
+  | supplied (answers : List ReplayAnswer)
+
+/-- Where the comparison got to under one hypothetical answer. -/
+structure ReplayCandidateResult where
+  /-- The hypothetical answer, in input format. -/
+  answer : ReplayAnswer
+  /-- The last replayed and checked checkpoint for this alternative. -/
+  checkpoint : Nat
+  /-- Observations newly matched from the missing answer onward. -/
+  checkedObservations : Nat
+  /-- Observations still to check in this alternative. -/
+  pendingObservations : Nat
+  /-- Successful answers in this branch that were inferred or ambiguous. -/
+  inexactAnswers? : Option (Array ReplayUncertainAnswer) := none
+  /-- The first answer or observation error under this alternative, if any. -/
+  failure? : Option ReplayInspectionFailure := none
+deriving ToJson
+
+/-- Results from trying answers without applying any to the inspected game. -/
+structure ReplayNextComparison where
+  /-- The first missing answer number. -/
+  answer : Nat
+  /-- The end of the supplied contiguous segment, before any second unknown answer. -/
+  through : Nat
+  /-- Whether these alternatives came from a caller-supplied list. -/
+  supplied : Bool
+  /-- The tested alternatives, in enumeration or input order. -/
+  candidates : List ReplayCandidateResult
+  /-- Why automatic comparison needs supplied alternatives at this decision. -/
+  needsCandidates? : Option String := none
+deriving ToJson
+
 /-- The input row and checkpoint at which an independently recorded observation matched. -/
 structure ReplayObservationMatch where
   /-- Zero-based position in the input's `observations` array. -/
@@ -2069,6 +2106,8 @@ structure ReplayInspection where
   pendingObservations : Nat
   /-- Where each already verified source row matched, in checkpoint order. -/
   matchedObservations : Array ReplayObservationMatch := #[]
+  /-- Optional comparison of alternatives at the first missing answer. -/
+  nextComparison? : Option ReplayNextComparison := none
 
 private def ReplayAnswer.inferenceEvidence : ReplayAnswer → Option String
   | .inferred _ text | .inferredChance _ text | .inferredCardPick _ text | .inferredStandardMove _ text
@@ -2111,9 +2150,71 @@ theorem ReplayObservationMatch.reported_facts {inputRows : List (ReplayObservati
   exact ⟨row, original, rfl, ReplayObservation.checkAt_removed_matched checked
     (indexed (row, number) original) removed⟩
 
-/-- Run the recorded prefix without inventing a choice for an unknown answer. -/
-def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
-    (fuel : Nat := 100) (captureFailure : Bool := false) : Except String ReplayInspection := do
+private def inspectAnswer (input : GameInputs) (history : List ReplayPosition)
+    (pending : List ReplayObservation) (index fuel : Nat) (answer : ReplayAnswer) :
+    Except ReplayInspectionFailure (ReplayPosition × List ReplayObservation) := do
+  let (_, next, _) ← (input.advance history answer index fuel
+    (ReplayObservation.wantsDisclosures pending index)).mapError
+      (ReplayInspectionFailure.mk index .answer)
+  let remaining ← (checkPositionObservations pending index next history).mapError
+    (ReplayInspectionFailure.mk index .observation)
+  return (next, remaining)
+
+private def compareCandidate (input : GameInputs) (history : List ReplayPosition)
+    (pending : List ReplayObservation) (checkpoint fuel : Nat) (tail : List ReplayAnswer)
+    (candidate : ReplayAnswer) : ReplayCandidateResult := Id.run do
+  let mut history := history
+  let mut current := checkpoint
+  let mut remaining := pending
+  let mut inexact := #[]
+  let mut failure := none
+  for answer in candidate :: tail do
+    let index := current + 1
+    match inspectAnswer input history remaining index fuel answer with
+    | .error error =>
+      failure := some error
+      break
+    | .ok (next, stillPending) =>
+      current := index
+      history := next :: history
+      remaining := stillPending
+      if !next.answerExact then
+        inexact := inexact.push ⟨index, answer.inferenceEvidence⟩
+  return {
+    answer := candidate, checkpoint := current, checkedObservations := pending.length - remaining.length,
+    pendingObservations := remaining.length,
+    inexactAnswers? := if inexact.isEmpty then none else some inexact, failure? := failure }
+
+private def automaticNextCandidates (input : GameInputs) (s : GameState) :
+    Except String (List ReplayAnswer) := do
+  if s.result.isSome then throw "the game has already ended"
+  if input.awaitsBo1Sideboard s then
+    return .bo1Sideboard :: (concedeActions s).map .observed
+  match ReplayChanceDecision.pending s with
+  | some (.battlefield _ choices) =>
+    return (List.range choices.length).map (fun i => .observed ⟨.chance, .pick i⟩)
+  | some (.cardOrder _) => throw "supply the possible card orders for this random decision"
+  | some .turnOrder => throw "supply the possible recorded turn orders"
+  | none => return (legalActions s).map .observed
+
+private def compareNextAnswer (input : GameInputs) (current : ReplayPosition)
+    (history : List ReplayPosition) (pending : List ReplayObservation) (checkpoint fuel : Nat)
+    (choice : ReplayNextCandidates) : ReplayNextComparison :=
+  let answer := checkpoint + 1
+  let tail := (input.answers.toList.drop answer).takeWhile (fun
+    | .unknown _ => false
+    | _ => true)
+  let (supplied, alternatives) := match choice with
+    | .automatic => (false, automaticNextCandidates input current.state)
+    | .supplied candidates => (true, .ok candidates)
+  match alternatives with
+  | .ok candidates => ⟨answer, answer + tail.length, supplied,
+      candidates.map (compareCandidate input history pending checkpoint fuel tail), none⟩
+  | .error why => ⟨answer, answer + tail.length, supplied, [], some why⟩
+
+private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfig)
+    (fuel : Nat) (captureFailure : Bool) :
+    Except String (ReplayInspection × List ReplayPosition × List ReplayObservation) := do
   let initial := ReplayPosition.fromState (← input.initial db config)
   let schedule ← input.observationSchedule
   let mut pending ← ReplayObservation.checkAt schedule 0 initial.state []
@@ -2130,14 +2231,7 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
       missing := some description
       break
     let index := checkpoint + 1
-    let step : Except ReplayInspectionFailure (ReplayPosition × List ReplayObservation) := do
-      let (_, next, _) ← (input.advance history answer index fuel
-        (ReplayObservation.wantsDisclosures pending index)).mapError
-          (ReplayInspectionFailure.mk index .answer)
-      let remaining ← (checkPositionObservations pending index next history).mapError
-        (ReplayInspectionFailure.mk index .observation)
-      pure (next, remaining)
-    match step with
+    match inspectAnswer input history pending index fuel answer with
     | .error reason =>
       unless captureFailure do throw reason.message
       failure := some reason
@@ -2153,7 +2247,7 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
       if !next.answerExact then
         inexactAnswers := inexactAnswers.push ⟨index, answer.inferenceEvidence⟩
   let position := history.headD initial
-  return {
+  let inspection : ReplayInspection := {
     checkpoint, missing, failure, position, chooser := input.chooser, inexactAnswers,
     exact := input.openingOrderEvidence?.isNone && inexactAnswers.isEmpty,
     openingOrderEvidence := input.openingOrderEvidence?,
@@ -2162,6 +2256,25 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
     matchedObservations := alignments,
     bo1Initiative := input.awaitsBo1Initiative position.state,
     bo1Sideboard := input.awaitsBo1Sideboard position.state }
+  return (inspection, history, pending)
+
+/-- Run the recorded prefix without inventing a choice for an unknown answer. -/
+def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
+    (fuel : Nat := 100) (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none) :
+    Except String ReplayInspection := do
+  let (inspection, history, pending) ← inspectPrefix input db config fuel captureFailure
+  let comparison := compareNext.filter (fun _ => inspection.missing.isSome) |>.map
+    (compareNextAnswer input inspection.position history pending inspection.checkpoint fuel)
+  return { inspection with nextComparison? := comparison }
+
+/-- A hypothetical comparison changes only its own report, including on an inspection failure. -/
+theorem GameInputs.inspect_comparison_erase (input : GameInputs) (db : CardDB) (config : GameConfig)
+    (fuel : Nat) (captureFailure : Bool) (compareNext : Option ReplayNextCandidates) :
+    (input.inspect db config fuel captureFailure compareNext).map
+      (fun inspection => { inspection with nextComparison? := none }) =
+    input.inspect db config fuel captureFailure := by
+  unfold GameInputs.inspect
+  cases inspectPrefix input db config fuel captureFailure <;> rfl
 
 /-- The setup and game result reached by an inspected prefix. -/
 def ReplayInspection.summary (inspection : ReplayInspection) (decks : ReplayDecks) :
@@ -2407,8 +2520,9 @@ private def requireFinishedFreeForAll (summary : ReplayGameResult) : Except Stri
 
 /-- Inspect the supplied answers of a Skirmish or War game. -/
 def FreeForAllInputs.inspect (input : FreeForAllInputs) (db : CardDB := RiftboundCards.db)
-    (captureFailure : Bool := false) : Except String ReplayInspection :=
-  (do input.game.inspect db (← freeForAllConfig input.mode) input.fuel captureFailure).mapError
+    (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none) :
+    Except String ReplayInspection :=
+  (do input.game.inspect db (← freeForAllConfig input.mode) input.fuel captureFailure compareNext).mapError
     (fun error => s!"game 1: {error}")
 
 /-- Play a complete Skirmish or War game and retain its inputs, outcome and checkpoints. -/

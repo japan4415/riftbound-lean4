@@ -54,11 +54,16 @@ def start(live: Lean, setup: dict) -> dict:
 
 
 def inspect_game(folder: Path, command: Callable[..., str], inputs: dict, game: int,
-                 suffix: str = "", error: str | None = None, *, explain: bool = False) -> dict:
+                 suffix: str = "", error: str | None = None, *, explain: bool = False,
+                 compare: bool = False, candidates: Path | None = None) -> dict:
     source = folder / f"inspect{suffix}-input.json"
     output = folder / f"inspect{suffix}-result.json"
     source.write_text(json.dumps(inputs), encoding="utf-8")
     flags = ["--explain"] if explain else []
+    if compare or candidates is not None:
+        flags.append("--compare-next")
+    if candidates is not None:
+        flags.append(str(candidates))
     command("inspect" + suffix, source, str(game), output, *flags, error=error)
     return {} if error is not None else json.loads(output.read_bytes())
 
@@ -956,6 +961,78 @@ def check_disclosure_observations(folder: Path, command: Callable[..., str], arc
     inspect_game(folder, command, inputs, 1, error=error)
 
 
+def check_missing_answer_comparison(folder: Path, command: Callable[..., str], archive: dict,
+                                    steps: list[dict], looked: int, revealed: int) -> None:
+    source = deepcopy(archive["input"])
+    game = source["games"][0]
+    answer = looked + 1
+    yes = game["answers"][answer - 1]
+    no = deepcopy(yes)
+    no["observed"]["action"]["kind"]["decide"]["yes"] = False
+    gap = {"unknown": {"description": "camera cut"}}
+    game["answers"][answer - 1] = gap
+    game["answers"][revealed] = gap
+    [public] = steps[revealed]["disclosures"]
+    assert public["onlyFor"] is None
+    game["observations"] = [
+        {"checkpoint": answer, "facts": [{"result": {"result": None}}]},
+        {"checkpoint": revealed, "facts": [{"disclosuresInOrder": {"disclosures": [
+            {"onlyFor": None, "cards": [{"code": code} for code in public["cards"]]}]}}]},
+    ]
+    prefix = inspect_game(folder, command, source, 1)
+    trial = inspect_game(folder, command, source, 1, explain=True, compare=True)
+    comparison = trial.pop("nextComparison")
+    assert trial == prefix and prefix["checkpoint"] == looked and prefix["exactPrefix"]
+    assert comparison["answer"] == answer and comparison["through"] == revealed and not comparison["supplied"]
+    alternatives = comparison["candidates"]
+    assert [item["answer"] for item in alternatives if "failure" not in item] == [yes]
+    [matched] = [item for item in alternatives if item["answer"] == yes]
+    assert matched == {"answer": yes, "checkpoint": revealed,
+                       "checkedObservations": 2, "pendingObservations": 0}
+    [rejected] = [item for item in alternatives if item["answer"] == no]
+    assert rejected["failure"]["kind"] == "answer" and rejected["failure"]["answer"] == revealed
+    concessions = [item for item in alternatives if
+                   item["answer"]["observed"]["action"]["kind"] == "concede"]
+    assert concessions and all(item["failure"]["kind"] == "observation" for item in concessions)
+    candidates = folder / "choice-candidates.json"
+    inferred = {"inferred": {"action": yes["observed"]["action"], "evidence": "next visible selection"}}
+    candidates.write_text(json.dumps([inferred]), encoding="utf-8")
+    [hypothesis] = inspect_game(folder, command, source, 1, candidates=candidates)["nextComparison"]["candidates"]
+    assert hypothesis["checkpoint"] == revealed
+    assert hypothesis["inexactAnswers"] == [{"answer": answer, "evidence": "next visible selection"}]
+    script = folder / "unknown-answer-input.json"
+    script.write_text(json.dumps(source), encoding="utf-8")
+    command("record", script, folder / "must-not-record.json", error=f"answer {answer} is unobserved")
+
+    source = deepcopy(archive["input"])
+    game = source["games"][0]
+    shuffle = game["answers"][0]
+    changed = deepcopy(shuffle)
+    order = changed["observed"]["action"]["kind"]["arrange"]["order"]
+    catalog = steps[0]["state"]["new"]
+    first_code = catalog[str(order[0]["n"])]["card"]
+    other = next(i for i, obj in enumerate(order) if catalog[str(obj["n"])]["card"] != first_code)
+    order[0], order[other] = order[other], order[0]
+    game["answers"] = [gap, gap]
+    deck = steps[1]["state"]["zones"]["p0.mainDeck"]
+    game["observations"] = [{"checkpoint": 1, "facts": [{"recordedDeckOrder": {
+        "zone": {"player": {"p": {"n": 0}, "k": "mainDeck"}},
+        "cards": [{"code": catalog[str(obj)]["card"]} for obj in deck], "offset": None}}]}]
+    automatic = inspect_game(folder, command, source, 1, compare=True)["nextComparison"]
+    assert not automatic["candidates"] and "supply the possible card orders" in automatic["needsCandidates"]
+    supplied = folder / "shuffle-candidates.json"
+    supplied.write_text(json.dumps([changed, shuffle]), encoding="utf-8")
+    result = inspect_game(folder, command, source, 1, candidates=supplied)["nextComparison"]
+    assert result["supplied"] and result["answer"] == result["through"] == 1
+    rejected, matched = result["candidates"]
+    assert rejected["failure"]["kind"] == "observation" and rejected["checkpoint"] == 0
+    assert matched == {"answer": shuffle, "checkpoint": 1, "checkedObservations": 1, "pendingObservations": 0}
+    original = supplied.read_bytes()
+    command("inspect", folder / "inspect-input.json", "1", supplied, "--compare-next", supplied,
+            error="the replay output must be a different file from the input")
+    assert supplied.read_bytes() == original
+
+
 def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: dict) -> None:
     for label, (archive, suffix, live_row) in fixtures.items():
         path = folder / f"judge-{label}-private-rewind-archive.json"
@@ -986,6 +1063,7 @@ def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: d
             published = {card for d in p1[revealed]["disclosures"] if d["public"] for card in d["cards"]}
             assert published and published <= inspected
             check_disclosure_observations(folder, command, archive, steps, looked, revealed)
+            check_missing_answer_comparison(folder, command, archive, steps, looked, revealed)
             rewind = p1[live_row["i"]]
             assert rewind["judgeRewind"] < rewind["i"]
             assert all(slot is None for slot in rewind["state"]["zones"]["p0.hand"])
