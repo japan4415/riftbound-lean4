@@ -187,6 +187,20 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 初手を引いた直後の記録では、`shuffles` の `beforeFrame` と `afterFrame` の代わりに `openingFrame` を指定できる。前のフレームが先手選択、指定したフレームがマリガンの開始で、Main Deck には初手4枚と残りの山札、Rune Deck には山札全体のカードが見えている必要がある。`top` は残った山札の向きを示す。初手の4枚は同じコードを区別せず、可能な引き順をすべて試す。各候補は対象の山札と出典を持つ `inferredChance` になる。`maxCandidates` を指定すると、許容する初手の並びの上限を変えられる。
 
+マリガンの提出と引き直しが記録されている場合は、`--mulligan-answers ALIGNMENT.json` を使える。`openingFrame` はマリガン開始、`playFrame` は最初に第1ターンに入ったフレームの位置。`top` はMain Deckの向き。
+
+```json
+{
+  "seats": [{"source": 0, "target": 0}, {"source": 1, "target": 1}],
+  "openingFrame": 4,
+  "playFrame": 6,
+  "top": "last"
+}
+```
+
+出力の `players[]` は元記録の提出順。各 `answers` はその席の返却、提出、山札の底への並べ替えを表す。操作列に入れるときは、Leanがマリガンを求める席の順に使う。返却を選んだ順番は推定として出力し、山札の底の順序は前後の札の識別子とドロー記録で照合する。`replacementDraws` と `turnStartDraws` は別々に出力する。`handAfterMulligan` と `deckAfterMulligan` はターン開始ドロー前の照合に使える。
+
+
 ```sh
 .lake/build/bin/riftbound-replay inspect INPUT.json 2 next.json
 ```

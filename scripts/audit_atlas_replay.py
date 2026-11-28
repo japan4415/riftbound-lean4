@@ -522,6 +522,108 @@ def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
     return table
 
 
+def mulligan_seat(graph: ReplayGraph, before: dict, after: dict, playback: dict, catalog: ObservationCardCatalog,
+                  target: int, submit_frame: int, play_frame: int, top: str, active: bool) -> dict:
+    def read(player: dict, name: str) -> list[tuple[str, str]]:
+        board = graph.object(player.get("board")) or {}
+        entries = zone_entries(graph, board.get(name))
+        slots = identified_card_slots(graph, entries or [], catalog)
+        if not slots or any(slot is None for slot in slots):
+            raise ValueError(f"seat {target} needs all {name} cards and their source identities")
+        return [(slot[1]["id"], slot[0]) for slot in slots if slot is not None]
+
+    initial_hand, final_hand = read(before, "hand"), read(after, "hand")
+    initial_deck, final_deck = read(before, "deck"), read(after, "deck")
+    if top == "last":
+        initial_deck, final_deck = initial_deck[::-1], final_deck[::-1]
+    if len(initial_hand) != 4 or any(
+        len(dict(hand + deck)) != len(hand) + len(deck)
+        for hand, deck in ((initial_hand, initial_deck), (final_hand, final_deck))
+    ):
+        raise ValueError(f"seat {target} needs four opening cards and distinct hand and deck identities")
+
+    count = playback.get("redrawCount")
+    draws = graph.array(playback.get("draws"))
+    if not natural(count) or count > 2 or draws is None or len(draws) not in (count, count + int(active)):
+        raise ValueError(f"seat {target} has inconsistent mulligan draw counts")
+    final_ids = dict(final_hand)
+    retained = [card for card in initial_hand if card[0] in final_ids]
+    returned = [card for card in initial_hand if card[0] not in final_ids]
+    if len(returned) != count:
+        raise ValueError(f"seat {target} must return the number of cards stated in the record")
+
+    drawn = initial_deck[:len(draws)]
+    for index, draw in enumerate(map(graph.object, draws)):
+        kind = "refill" if index < count else "opening"
+        expected = (drawn[index][0], kind, len(retained) + index) if index < len(drawn) else None
+        if draw is None or (draw.get("cardId"), draw.get("kind"), draw.get("handCountBeforeDraw")) != expected:
+            raise ValueError(f"seat {target} draw {index + 1} disagrees with its recorded kind, hand count or deck position")
+    recycle = final_deck[-count:] if count else []
+    if (Counter(recycle) != Counter(returned) or final_deck != initial_deck[len(draws):] + recycle
+            or Counter(final_hand) != Counter(retained + drawn)):
+        raise ValueError(f"seat {target} final hand or deck does not match the recorded mulligan")
+
+    seat = {"n": target}
+    evidence = f"mulligan reconstructed from RiftAtlas frames {submit_frame} and {play_frame}"
+    answers = [{"inferredCardPick": {"choice": {"seat": seat, "kind": "mulligan", "card": {"code": code}},
+                                     "evidence": evidence}} for _, code in recycle]
+    answers.append({"observed": {"action": {"actor": {"player": {"p": seat}}, "kind": "mulliganDone"}}})
+    if recycle:
+        answers.append({"inferredChance": {"outcome": {"mulliganRecycle": {
+            "seat": seat, "cards": [{"code": code} for _, code in recycle],
+        }}, "evidence": evidence}})
+    return {
+        "seat": seat, "submitFrame": submit_frame, "answers": answers,
+        "replacementDraws": [{"code": code} for _, code in drawn[:count]],
+        "turnStartDraws": [{"code": code} for _, code in drawn[count:]],
+        "handAfterMulligan": [{"code": code} for _, code in retained + drawn[:count]],
+        "deckAfterMulligan": [{"code": code} for _, code in initial_deck[count:] + recycle],
+    }
+
+
+def extract_mulligan_answers(raw: object, anchors: object) -> dict:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    opening, play, top = anchors.get("openingFrame"), anchors.get("playFrame"), anchors.get("top")
+    if not all(natural(index) for index in (opening, play)) or not 0 < opening < play < len(frames):
+        raise ValueError("mulligan alignment needs an openingFrame and a later playFrame within the replay")
+    if top not in ("first", "last"):
+        raise ValueError("mulligan alignment needs an explicit top of first or last")
+    initial, after = frame_state(graph, frames, opening), frame_state(graph, frames, play)
+    middle = range(opening, play)
+    if (frame_state(graph, frames, opening - 1).get("phase") != "first_player_choice"
+            or any(frame_state(graph, frames, index).get("phase") != "mulligan" for index in middle)
+            or after.get("phase") != "in_game" or after.get("turnNumber") != 1):
+        raise ValueError("the selected frames must cover the opening mulligan through entry to the first turn")
+    start_players, finish_players = seat_players(graph, initial), seat_players(graph, after)
+    identities = mapped_player_ids(start_players, seats)
+    if len(identities) != len(seats) or identities != mapped_player_ids(finish_players, seats):
+        raise ValueError("the mapped player identities must be present across the mulligan")
+    submits = {}
+    for index in range(opening + 1, play + 1):
+        frame = graph.object(frames[index]) or {}
+        who = frame.get("actorPlayerId")
+        if frame.get("actionType") == "submit_mulligan" and isinstance(who, str) and who in identities:
+            if who in submits:
+                raise ValueError("the replay records a mapped seat submitting its mulligan more than once")
+            submits[who] = index
+    if len(submits) != len(seats):
+        raise ValueError("a mapped seat has no recorded mulligan submission")
+    playback = graph.object(after.get("mulliganPlaybackByPlayerId")) or {}
+    catalog = observation_card_catalog()
+    rows = []
+    for source, target in seats.items():
+        before, final = start_players[source], finish_players[source]
+        who = before["id"]
+        report = graph.object(playback.get(who)) or {}
+        rows.append(mulligan_seat(graph, before, final, report, catalog, target, submits[who], play, top,
+                                   after.get("activeTurnPlayerId") == who))
+    return {"openingFrame": opening, "playFrame": play, "players": sorted(rows, key=lambda row: row["submitFrame"])}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="local History & Replays JSON file")
@@ -530,6 +632,8 @@ def main() -> None:
                          help="extract observations using the given seat and checkpoint mapping")
     options.add_argument("--shuffle-candidates", type=Path, metavar="ALIGNMENT.json",
                          help="extract gap evidence from paired snapshots of a shuffled deck")
+    options.add_argument("--mulligan-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract mulligan answers from a confirmed opening and first turn")
     args = parser.parse_args()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
@@ -539,6 +643,9 @@ def main() -> None:
         elif args.shuffle_candidates is not None:
             anchors = json.loads(args.shuffle_candidates.read_text(encoding="utf-8"))
             report = extract_shuffle_candidates(raw, anchors)
+        elif args.mulligan_answers is not None:
+            anchors = json.loads(args.mulligan_answers.read_text(encoding="utf-8"))
+            report = extract_mulligan_answers(raw, anchors)
         else:
             report = audit(raw)
     except (OSError, ValueError, RecursionError) as error:

@@ -44,8 +44,14 @@ meta def start : Option GameState := GameState.initial db cfg [goodDeck, goodDec
     | .ok (action, unique) =>
       action == ⟨.chance, .arrange ids⟩ && unique == exact && decide (Legal state action)
     | .error _ => false
+  let recycle := { s with pending := [Frame.chanceRecycle p] }
+  let answer := ReplayAnswer.observedChance (.mulliganRecycle p [b, a])
+  let wrongSeat := ReplayAnswer.observedChance (.mulliganRecycle ⟨1⟩ [b, a])
   return check (.chanceBurnOut p) [b, a, a] [other, first, second] false &&
     check (.chanceRecycle p) [b, a] [taken, held] true &&
+    (answer.resolveAt recycle 1).toOption == some (⟨.chance, .arrange [taken, held]⟩, true) &&
+    !(wrongSeat.resolveAt recycle 1).isOk &&
+    !(answer.resolveAt { s with pending := [Frame.chanceRecycleTrash p first [held, taken]] } 1).isOk &&
     check (.chancePredict p 3 [first] [second, other]) [b, a] [other, second] true &&
     check (.chanceRecycleTrash p first [second, other]) [b, a] [other, second] true
   : Option Bool).getD false

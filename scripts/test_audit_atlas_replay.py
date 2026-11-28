@@ -1,6 +1,6 @@
 import unittest
 
-from audit_atlas_replay import audit, extract_observations, extract_shuffle_candidates
+from audit_atlas_replay import audit, extract_mulligan_answers, extract_observations, extract_shuffle_candidates
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
@@ -350,6 +350,59 @@ class AtlasReplayAuditTest(unittest.TestCase):
         hand[0]["id"] = deck[0]["id"]
         with self.assertRaisesRegex(ValueError, "repeats a card identity"):
             extract_shuffle_candidates(raw, anchors)
+
+    def test_mulligan_export_uses_recorded_bottom_order_and_separates_turn_draw(self):
+        def cards(prefix, codes):
+            return [{"id": f"{prefix}-{i}", "cardCode": code} for i, code in enumerate(codes)]
+
+        hand = cards("hand", ["OGN-001", "OGN-013", "OGN-030", "OGN-001"])
+        deck = cards("deck", ["OGN-089", "OGN-013", "OGN-030", "OGN-013", "OGN-001"])
+
+        def players(hand, deck):
+            return [{"id": "left", "seat": 4, "board": {"hand": hand, "deck": deck[::-1]}}]
+
+        draws = [{"cardId": card["id"], "kind": "refill" if i < 2 else "opening", "handCountBeforeDraw": i + 2}
+                 for i, card in enumerate(deck[:3])]
+        frames = [
+            {"state": {"phase": "first_player_choice"}},
+            {"state": {"phase": "mulligan", "players": players(hand, deck)}},
+            {"actionType": "submit_mulligan", "actorPlayerId": "left", "state": {
+                "phase": "in_game", "turnNumber": 1, "activeTurnPlayerId": "left",
+                "players": players(hand[2:] + deck[:3], deck[3:] + [hand[1], hand[0]]),
+                "mulliganPlaybackByPlayerId": {"left": {"redrawCount": 2, "draws": draws}},
+            }},
+        ]
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        alignment = {"seats": [{"source": 4, "target": 1}], "openingFrame": 1, "playFrame": 2, "top": "last"}
+
+        def export():
+            return extract_mulligan_answers(raw, alignment)
+
+        [player] = export()["players"]
+        picks = [entry["inferredCardPick"]["choice"] for entry in player["answers"][:2]]
+        self.assertEqual([pick["card"]["code"] for pick in picks], ["OGN-013", "OGN-001"])
+        self.assertTrue(all(pick["seat"] == {"n": 1} and pick["kind"] == "mulligan" for pick in picks))
+        self.assertEqual(player["answers"][2]["observed"]["action"]["kind"], "mulliganDone")
+        self.assertEqual(player["answers"][3]["inferredChance"]["outcome"]["mulliganRecycle"], {
+            "seat": {"n": 1}, "cards": [{"code": "OGN-013"}, {"code": "OGN-001"}],
+        })
+        self.assertEqual(player["replacementDraws"], [{"code": "OGN-089"}, {"code": "OGN-013"}])
+        self.assertEqual(player["turnStartDraws"], [{"code": "OGN-030"}])
+        self.assertEqual([row["code"] for row in player["deckAfterMulligan"]],
+                         ["OGN-030", "OGN-013", "OGN-001", "OGN-013", "OGN-001"])
+        self.assertEqual(len(player["handAfterMulligan"]), 4)
+        alignment["top"] = "first"
+        with self.assertRaisesRegex(ValueError, "recorded kind, hand count or deck position"):
+            export()
+        alignment["top"] = "last"
+        draws[2]["kind"] = "refill"
+        with self.assertRaisesRegex(ValueError, "recorded kind"):
+            export()
+        draws[2]["kind"] = "opening"
+        final_deck = frames[2]["state"]["players"][0]["board"]["deck"]
+        final_deck[0] = {**final_deck[0], "cardCode": "OGN-089"}
+        with self.assertRaisesRegex(ValueError, "final hand or deck"):
+            export()
 
 
 if __name__ == "__main__":

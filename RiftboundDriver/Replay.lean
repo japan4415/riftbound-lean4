@@ -110,6 +110,8 @@ inductive ReplayChance where
   | cardOrderByPosition (cards : List ReplayPositionedCard)
   /-- Complete logical order of the shuffled deck belonging to the named seat and zone. -/
   | deckOrder (zone : Zone) (cards : List CardId)
+  /-- Complete code order of a seat's set-aside opening cards when recycled. -/
+  | mulliganRecycle (seat : PlayerId) (cards : List CardId)
   /-- The Battlefield selected by a random draw. -/
   | battlefield (card : CardId)
 deriving DecidableEq, Repr, ToJson, FromJson
@@ -818,6 +820,11 @@ private def ReplayChance.resolve (outcome : ReplayChance) (s : GameState) :
       | throw "the recorded deck shuffle is not pending"
     unless target == zone do throw "the pending shuffle belongs to a different deck"
     resolveCardOrder s cards (s.zone target)
+  | .mulliganRecycle seat cards, _ => do
+    let some (.chanceRecycle player) := s.pending.head?
+      | throw "no mulligan recycle is pending"
+    unless player == seat do throw "the pending mulligan recycle belongs to a different seat"
+    resolveCardOrder s cards (s.zone (.player player .setAside))
 
 /-- Resolve a replay answer at the decision it answers. The flag records whether the
 input uniquely determines the choice and contains no explicit inference. -/
