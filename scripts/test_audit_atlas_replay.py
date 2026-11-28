@@ -803,6 +803,56 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Focus pass must name one mapped Battlefield"):
             extract_paid_spells(replay, alignment)
 
+    def test_off_turn_spell_keeps_surplus_energy_from_two_recycled_runes(self):
+        runes = [{"id": name, "cardCode": "OGN-126", "exhausted": False} for name in ("one", "two")]
+        unit = {"id": "defender", "cardCode": "OGN-199", "type": "unit", "exhausted": True}
+        attacker = {"id": "champion", "cardCode": "RAD-SP5", "type": "unit", "exhausted": True}
+        spell = {"id": "spell", "cardCode": "SFD-097", "type": "spell"}
+        before = {"hand": [spell], "runeArea": runes, "runeDeck": [], "battlefieldB": [unit],
+                  "floatingEnergy": 0, "floatingPower": 0}
+        paid = {**before, "runeArea": [], "runeDeck": runes, "floatingEnergy": 1}
+        placed = {**paid, "hand": []}
+        entry = {"id": "chain", "byPlayerId": "defender", "sourceCardId": "spell", "fromZone": "hand", "card": spell}
+        log = {"id": "payment", "authorPlayerId": "defender", "actionKind": "resource",
+               "text": "Player paid 1E / 2P — Exhaust 1 · Recycle 1 Body rune · Recycle 1 Body rune (+1E)."}
+        attacking = {"battlefieldB": [attacker]}
+        frames = [{"actionType": action, "actorPlayerId": "defender", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "turnNumber": 12, "activeTurnPlayerId": "attacker",
+            "players": [{"seat": 0, "id": "defender", "board": board},
+                        {"seat": 1, "id": "attacker", "selectedBattlefield": "Trifarian War Camp", "board": attacking}],
+            "chainEntries": [entry] if index >= 2 else [], "log": [log] if index >= 1 else [],
+        }} for index, (action, board) in enumerate(zip(("earlier", "payment_batch", "chain_add"), (before, paid, placed), strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        field = {"owner": {"n": 1}, "field": {"code": "OGN-294"}}
+        target = {"card": {"code": "OGN-199"}, "location": {"battlefield": field}}
+        row = {"paymentFrame": 1, "declarationFrame": 2, "targets": [target], "top": "last", "choice": "plain",
+               "showdownBattlefield": "battlefieldB"}
+        alignment = {"seats": [{"source": 0, "target": 0}, {"source": 1, "target": 1}],
+                     "battlefields": {"battlefieldB": 1}, "plays": [row]}
+        [result] = extract_paid_spells(replay, alignment)
+        exhaust, recycle, second_exhaust, second_recycle, play = result["answers"]
+        self.assertEqual(exhaust, second_exhaust)
+        self.assertEqual(recycle, second_recycle)
+        self.assertEqual(exhaust["inferredCardPick"]["choice"]["kind"], "runeExhaust")
+        self.assertEqual(recycle["inferredCardPick"]["choice"]["kind"], "runeRecycle")
+        self.assertTrue(recycle["inferredCardPick"]["choice"]["exhausted"])
+        self.assertEqual(play["inferredCardPlay"]["play"]["payment"], {"energy": 1, "power": ["body", "body"]})
+        self.assertIn({"poolResource": {"seat": {"n": 0}, "resource": "energy", "amount": 1}}, result["facts"])
+        self.assertEqual(result["beforeFacts"], [{"priority": {"window": {
+            "showdown": {**field, "seat": {"n": 0}, "passes": None},
+        }}}])
+        placed["floatingEnergy"] = 0
+        with self.assertRaisesRegex(ValueError, "floating resource pool"):
+            extract_paid_spells(replay, alignment)
+        placed["floatingEnergy"] = 1
+        log["text"] = log["text"].replace("(+1E)", "(+2E)")
+        with self.assertRaisesRegex(ValueError, "logged Energy surplus"):
+            extract_paid_spells(replay, alignment)
+        log["text"] = log["text"].replace("(+2E)", "(+1E)")
+        attacking["battlefieldB"] = []
+        with self.assertRaisesRegex(ValueError, "both seats need a visible Unit"):
+            extract_paid_spells(replay, alignment)
+
     def test_separate_rune_operations_and_source_target_arrows(self):
         mind = {"id": "mind", "cardCode": "OGN-089", "exhausted": False}
         order = {"id": "order", "cardCode": "OGN-214", "exhausted": False}

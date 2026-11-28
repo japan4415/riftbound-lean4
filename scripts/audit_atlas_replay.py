@@ -768,9 +768,13 @@ def source_zone(graph: ReplayGraph, board: dict, name: str, label: str) -> dict[
 
 
 def check_payment_zones(graph: ReplayGraph, boards: list[dict], label: str, unchanged: tuple[str, ...],
-                        unused: tuple[str, ...] = ()) -> None:
-    if any(not natural(board.get(key)) or board[key] != (boards[0].get(key) if key in unused else 0)
-           for key in ("floatingEnergy", "floatingPower") for board in boards):
+                        unused: tuple[str, ...] = (), *, energy_balance: list[int] | None = None) -> None:
+    balances = {key: [boards[0].get(key) if key in unused else 0] * len(boards)
+                for key in ("floatingEnergy", "floatingPower")}
+    if energy_balance is not None:
+        balances["floatingEnergy"] = energy_balance
+    if any(not natural(board.get(key)) or board[key] != expected for key, balance in balances.items()
+           for board, expected in zip(boards, balance, strict=True)):
         raise ValueError(f"{label}: a floating resource pool makes the payment ambiguous")
     for name in unchanged:
         prior, *later = (source_zone(graph, board, name, label) for board in boards)
@@ -969,8 +973,8 @@ def actor_log_entry(graph: ReplayGraph, actor: str, before: dict, after: dict, l
     return records[0]
 
 
-def logged_rune_payment(record: str, label: str) -> tuple[int, Counter]:
-    match = re.fullmatch(r".+ paid (?:(\d+)E(?: / (\d+)P)?|(\d+)P) — (.+)\.", record)
+def logged_rune_payment(record: str, label: str, surplus: int = 0) -> tuple[int, Counter]:
+    match = re.fullmatch(r".+ paid (?:(\d+)E(?: / (\d+)P)?|(\d+)P) — (.+?)(?: \(\+([1-9]\d*)E\))?\.", record)
     if not match:
         raise ValueError(f"{label}: the resource log does not state a supported Rune payment")
     energy, power, detail = int(match[1] or 0), int(match[2] or match[3] or 0), match[4]
@@ -983,6 +987,8 @@ def logged_rune_payment(record: str, label: str) -> tuple[int, Counter]:
             domains[recycled[2].lower()] += int(recycled[1])
         else:
             raise ValueError(f"{label}: the resource log includes an unsupported payment source")
+    if int(match[5] or 0) != surplus:
+        raise ValueError(f"{label}: the logged Energy surplus disagrees with the floating pool")
     if energy != exhaustion or power != domains.total() or energy + power == 0:
         raise ValueError(f"{label}: resource totals disagree with the logged Exhaust and Recycle actions")
     return energy, domains
@@ -1323,7 +1329,26 @@ def showdown_before_payment(graph: ReplayGraph, frames: list, states: list[dict]
     if len(fields) != 1:
         raise ValueError(f"{label}: the Focus pass must name one mapped Battlefield")
     [field] = fields
+    return showdown_focus_fact(target, field)
+
+
+def showdown_focus_fact(target: int, field: dict) -> dict:
     return {"priority": {"window": {"showdown": {"seat": {"n": target}, **field, "passes": None}}}}
+
+
+def contested_showdown_focus(graph: ReplayGraph, states: list[dict], seats: dict[int, int], lanes: dict[str, int],
+                             column: str, target: int, catalog: ObservationCardCatalog, label: str) -> dict:
+    players = seat_players(graph, states[0])
+    active = mapped_player_ids(players, seats).get(states[0].get("activeTurnPlayerId"))
+    if len(players) != 2 or len(seats) != 2 or active is None or active == target:
+        raise ValueError(f"{label}: an inferred Showdown needs a mapped off-turn caster in a duel")
+    for player in players.values():
+        board = graph.object(player.get("board")) or {}
+        if not any(str(card.get("type")).lower() == "unit" and not card.get("hidden", False)
+                   for card in source_zone(graph, board, column, label).values()):
+            raise ValueError(f"{label}: both seats need a visible Unit on the inferred Showdown Battlefield")
+    field, _ = selected_field(graph, players, seats, lanes[column], catalog, label)
+    return showdown_focus_fact(target, field)
 
 
 def board_target_reference(graph: ReplayGraph, state: dict, seats: dict[int, int], lanes: dict[str, int], identity: str,
@@ -1504,12 +1529,16 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         focus = row.get("showdownFrame")
         if "showdownFrame" in row and (not natural(focus) or not 0 < focus == payment - 1):
             raise ValueError("showdownFrame must be the Focus pass immediately before paymentFrame")
+        focus_column = row.get("showdownBattlefield")
+        if "showdownBattlefield" in row and (not isinstance(focus_column, str) or focus_column not in lanes or focus is not None):
+            raise ValueError("showdownBattlefield needs a mapped Battlefield column and no showdownFrame")
+        showdown = focus is not None or focus_column is not None
         if (row.get("top") not in ("first", "last") or not isinstance(row.get("choice"), (str, dict))
                 or ("targets" in row) == arrow_targets or (not arrow_targets and not isinstance(row["targets"], list))):
             raise ValueError("a paid Spell needs the Rune Deck orientation, targets, and declaration choice")
         end_action = "chain_add" if gold is None else "create_token" if has_token else "toggle_exhausted"
         actor, states, boards, target = payment_sequence(graph, frames, seats, payment, payment_end,
-                                                         end_action, "declaration", funding, showdown=focus is not None)
+                                                         end_action, "declaration", funding, showdown=showdown)
         label = f"RiftAtlas frames {payment} and {declaration}"
         if gold is not None:
             for index, action in ((gold, "toggle_exhausted"), (declaration, "chain_add")):
@@ -1518,12 +1547,16 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                     raise ValueError(f"{label}: the Gold operation and Spell must belong to the same actor")
             states.extend(frame_state(graph, frames, index) for index in range(payment_end + 1, declaration + 1))
             boards, target = actor_main_boards(graph, states, actor, seats, "Gold-funded declaration",
-                                               active=states[0].get("activeTurnPlayerId") if focus is not None else actor)
+                                               active=states[0].get("activeTurnPlayerId") if showdown else actor)
         focus_fact = (showdown_before_payment(graph, frames, states, seats, lanes, focus, actor, target, catalog, label)
                       if focus is not None else None)
+        if focus_column is not None:
+            focus_fact = contested_showdown_focus(graph, states, seats, lanes, focus_column, target, catalog, label)
+        surplus = boards[1].get("floatingEnergy") if funding == "payment_batch" else 0
+        energy_balance = [0, surplus, surplus] if natural(surplus) and surplus else None
         unchanged = ("legend", "champion", "deck", "trash", "banished", *ATLAS_BATTLEFIELD_ZONES)
-        check_payment_zones(graph, boards, label, unchanged + (("base",) if gold is None else ()))
-        check_payment_zones(graph, boards[:-1], label, ("hand",))
+        check_payment_zones(graph, boards, label, unchanged + (("base",) if gold is None else ()), energy_balance=energy_balance)
+        check_payment_zones(graph, boards[:-1], label, ("hand",), energy_balance=energy_balance and energy_balance[:-1])
         chains = [graph.array(state.get("chainEntries")) for state in states]
         if any(chain != [] for chain in chains[:-1]) or chains[-1] is None or len(chains[-1]) != 1:
             raise ValueError(f"{label}: the declaration must add one Spell to an empty Chain")
@@ -1550,12 +1583,16 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                 answers.append(extra)
                 domains[domain] += 1
         else:
-            energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label)
-            answers, facts = rune_payment_from_zones(graph, boards, row["top"], catalog, energy, domains, seat, label)
+            energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label, surplus)
+            answers, facts = rune_payment_from_zones(graph, boards, row["top"], catalog, energy + surplus, domains, seat, label)
+            if surplus:
+                facts.append({"poolResource": {"seat": seat, "resource": "energy", "amount": surplus}})
         targets = (recorded_spell_targets(graph, frames, actor, seats, lanes, declaration, row["targetFrames"], entry, catalog, label)
                    if arrow_targets else row["targets"])
         provenance = (f"targets inferred from arrows in frames {row['targetFrames']}; mode supplied by the transcription"
                       if arrow_targets else "targets and mode supplied by the transcription")
+        if focus_column is not None:
+            provenance += f"; Showdown at {focus_column} supplied by the transcription"
         play = {
             "seat": seat, "source": {"card": {"code": code}, "location": {"zone": {"zone": {"player": {"p": seat, "k": "hand"}}}}},
             "targets": targets, "choice": row["choice"],
