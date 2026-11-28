@@ -4708,7 +4708,20 @@ meta def activateAsIs (s : GameState) (p : PlayerId) (src : ObjId) (idx : Nat)
     match r.2.1 with
     | [.run _ _ _ (.cons (.prim (.lookTop 1)) _)] => true
     | _ => false
-  return looks a && !looks plain
+  let p := s.me
+  let next ← (s2.zone (.player p .mainDeck))[1]?
+  let reveal := Effect.prim (.revealTop 1)
+  let (waiting, looked) ← (advance 100 { s2 with
+    pending := [.run p hatch {} (.cons reveal .nil), .priority p] } []).toOption
+  let recycle : Action := ⟨.player p, .decide true⟩
+  let keep : Action := ⟨.player p, .decide false⟩
+  let (recycled, revealNext) ← (step 100 waiting recycle).toOption
+  let (kept, revealTop) ← (step 100 waiting keep).toOption
+  return looks a && !looks plain && reveal.observedWorkSupported &&
+    looked.contains (.lookedAt p top) && !looked.contains (.revealed p top) &&
+    decisionRunAnswerWorkSupported waiting recycle && decisionRunAnswerWorkSupported waiting keep &&
+    revealNext.contains (.revealed p next) && revealTop.contains (.revealed p top) &&
+    recycled.topCard p == some next && kept.topCard p == some top
 
 #guard tsf fun s => do
   let (s1, _) ← put s s.me "SFD-018" .base

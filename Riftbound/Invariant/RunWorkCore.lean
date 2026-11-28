@@ -1084,26 +1084,78 @@ theorem Effect.SingleRun.win (who : PlayerSel) : (Effect.prim (.win who)).Single
       cases impossible
 
 private theorem Effect.SingleRun.directRecycle (sel : Selector)
-    (direct : sel = .self ∨ (∃ i, sel = .slot i) ∨ ∃ side, sel = .revealedDeck side) :
+    (direct : (Effect.prim (.recycle sel)).pickSel? = none) :
     (Effect.prim (.recycle sel)).SingleRun := by
   refine .directPrim (.recycle sel) ?_ recycle_noAttachments
   intro s p src env more
-  rcases direct with rfl | ⟨i, rfl⟩ | ⟨side, rfl⟩ <;>
-    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
-      effectDamageBatch?, permanentPlayEffects] <;>
-    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+  by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
 
 /-- A Limited Spell's recycle instruction creates no attachment-replacement work. -/
 theorem Effect.SingleRun.recycleSelf : (Effect.prim (.recycle .self)).SingleRun :=
-  .directRecycle .self (Or.inl rfl)
+  .directRecycle .self rfl
 
 /-- Recycle uses the previously chosen slot and leaves the remaining instructions. -/
 theorem Effect.SingleRun.recycleSlot (i : Nat) : (Effect.prim (.recycle (.slot i))).SingleRun :=
-  .directRecycle (.slot i) (Or.inr (Or.inl ⟨i, rfl⟩))
+  .directRecycle (.slot i) rfl
 
 /-- Recycle the selected cards from a reveal, then resume the program. -/
 theorem Effect.SingleRun.recycleRevealed (side : Side) : (Effect.prim (.recycle (.revealedDeck side))).SingleRun :=
-  .directRecycle (.revealedDeck side) (Or.inr (Or.inr ⟨side, rfl⟩))
+  .directRecycle (.revealedDeck side) rfl
+
+/-- Recycling a selected set reaches a choice or the next instruction. -/
+theorem Effect.ObservedFinite.recycle (sel : Selector) : (Effect.prim (.recycle sel)).ObservedFinite :=
+  .selectedPrimitive (.recycle sel) (Effect.SingleRun.directRecycle sel)
+    (Effect.SingleRun.directRecycle (.var pickVar) rfl)
+
+/-- Recycle the cards still in the deck or wait for their random ordering. -/
+theorem Effect.ObservedFinite.recycleLooked : Effect.recycleLooked.ObservedFinite := by
+  apply Effect.ObservedFinite.ofProgramOrDecision
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, runEffect1, recycleLookedStep]
+  split
+  · exact Or.inr ⟨_, _, rfl, rfl⟩
+  · exact Or.inl ⟨env, .nil, .nil, rfl⟩
+
+private theorem channel_noAttach (p : PlayerId) (n : Nat) (s : GameState) :
+    NoAttach (channel p n s).2 := by
+  induction n generalizing s with
+  | zero => exact .nil
+  | succ n ih =>
+    simp only [channel]
+    cases h : channelOne s p with
+    | none => exact .nil
+    | some result =>
+      have events : NoAttach result.2 := by
+        simp only [channelOne] at h
+        split at h
+        · cases h
+        · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
+          simp [NoAttach]
+      exact events.append (ih result.1)
+
+private theorem channelAll_noAttach (n extra : Nat) (s : GameState) (players : List PlayerId) :
+    NoAttach (channelAll n extra s players).2 := by
+  induction players generalizing s with
+  | nil => exact .nil
+  | cons p rest ih =>
+    have emitted : NoAttach (channelEx p n extra s).2 :=
+      (channel_noAttach p n s).append (channel_noAttach p (extra + s.channelBonuses p (n + extra)) _)
+    exact emitted.append (ih (channelEx p n extra s).1)
+
+/-- Channel resolves all selected players' Runes, including extra exhausted Runes, before continuing. -/
+theorem Effect.SingleRun.channel (who : PlayerSel) (amount extra : Amount) :
+    (Effect.prim (.channel who amount extra)).SingleRun := by
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+      effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s t p src env events applied
+    simp only [applyPrim, Option.bind_eq_some_iff, Option.map_eq_some_iff] at applied
+    obtain ⟨players, _, n, _, more, _, shape⟩ := applied
+    rw [← (Prod.mk.inj shape).2]
+    exact channelAll_noAttach n more s players
 
 private theorem drawLookedCard_noAttachments (p : PlayerId) (looked : List ObjId) (s : GameState) (id : ObjId) :
     NoAttach (drawLookedCard p looked s id).2 := by
@@ -1112,11 +1164,12 @@ private theorem drawLookedCard_noAttachments (p : PlayerId) (looked : List ObjId
   · split <;> simp [NoAttach]
   · simp [NoAttach]
 
-/-- Draw cards selected from a reveal without generating additional resolution frames. -/
-theorem Effect.SingleRun.drawRevealed (side : Side) : (Effect.prim (.drawLooked (.revealedDeck side))).SingleRun := by
+private theorem Effect.SingleRun.directDrawLooked (sel : Selector)
+    (direct : (Effect.prim (.drawLooked sel)).pickSel? = none) :
+    (Effect.prim (.drawLooked sel)).SingleRun := by
   apply Effect.SingleRun.directPrim
   · intro s p src env more
-    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+    simp only [runEffect, direct, runEffect1, runPrimEffect,
       effectDamageBatch?, permanentPlayEffects]
     by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
   · intro s t p src env events applied
@@ -1134,6 +1187,48 @@ private theorem retainTargetSetFrame_cases (p : PlayerId) (src : ObjId) (env : E
   split
   · exact Or.inr rfl
   · exact Or.inl ⟨_, rfl⟩
+
+/-- Draw cards selected from a reveal without generating additional resolution frames. -/
+theorem Effect.SingleRun.drawRevealed (side : Side) :
+    (Effect.prim (.drawLooked (.revealedDeck side))).SingleRun :=
+  .directDrawLooked (.revealedDeck side) rfl
+
+/-- Draw a selected subset of the looked-at cards or wait for an object choice. -/
+theorem Effect.ObservedFinite.drawLooked (sel : Selector) : (Effect.prim (.drawLooked sel)).ObservedFinite :=
+  .selectedPrimitive (.drawLooked sel) (Effect.SingleRun.directDrawLooked sel)
+    (Effect.SingleRun.directDrawLooked (.var pickVar) rfl)
+
+private theorem Effect.SingleRun.revealNowDirect (sel : Selector)
+    (direct : (Effect.prim (.revealNow sel)).pickSel? = none) :
+    (Effect.prim (.revealNow sel)).SingleRun := by
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s t p src env events applied gear unit member
+    simp only [applyPrim, Option.some.injEq, Prod.mk.injEq] at applied
+    rw [← applied.2] at member
+    obtain ⟨id, _, emitted⟩ := List.mem_filterMap.mp member
+    unfold deckRevealEvent at emitted
+    split at emitted <;> cases emitted
+
+/-- A Reveal after any replacement preserves the selected cards and emits their public events. -/
+theorem Effect.ObservedFinite.revealNow (sel : Selector) : (Effect.prim (.revealNow sel)).ObservedFinite :=
+  .selectedPrimitive (.revealNow sel) (Effect.SingleRun.revealNowDirect sel)
+    (Effect.SingleRun.revealNowDirect (.var pickVar) rfl)
+
+/-- A Reveal of the current top cards emits events and resumes its Run. -/
+theorem Effect.SingleRun.revealTopNow (count : Nat) : (Effect.prim (.revealTopNow count)).SingleRun := by
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+      effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s t p src env events applied gear unit member
+    simp only [applyPrim, Option.some.injEq, Prod.mk.injEq] at applied
+    rw [← applied.2] at member
+    obtain ⟨_, _, impossible⟩ := List.mem_map.mp member
+    cases impossible
 
 /-- Target rechecking either keeps the final subset or asks which subset to keep. -/
 theorem Effect.ObservedFinite.retainTargetSet (groups : List (List ObjId)) :

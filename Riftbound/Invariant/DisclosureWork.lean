@@ -89,6 +89,36 @@ theorem Effect.SingleRun.recycleTop (who : PlayerSel) : (Effect.prim (.recycleTo
           rfl
       simp only [Option.map_some, noReplacement, List.nil_append] <;> rfl
 
+private theorem Effect.ObservedFinite.revealDirect (sel : Selector)
+    (direct : (Effect.prim (.reveal sel)).pickSel? = none) :
+    (Effect.prim (.reveal sel)).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  simp only [runEffect, direct, runEffect1, runPrimEffect]
+  split
+  · exact ⟨_, .cons (Effect.SingleRun.lookTop 1).observed
+      (.cons (.may _) (.cons (.revealNow sel) .nil)), rfl⟩
+  · split <;> exact ⟨.nil, .nil, rfl⟩
+
+/-- A general Reveal reaches a selection, the optional preliminary Recycle, or its continuation. -/
+theorem Effect.ObservedFinite.reveal (sel : Selector) : (Effect.prim (.reveal sel)).ObservedFinite := by
+  apply Effect.ObservedFinite.withResolutionPick
+  · exact .revealDirect sel
+  · exact .revealDirect (.var pickVar) rfl
+  · intro _ _ _ _ impossible
+    cases impossible
+
+/-- Revealing the top cards also respects the replacement that looks and offers Recycle first. -/
+theorem Effect.ObservedFinite.revealTop (count : Nat) :
+    (Effect.prim (.revealTop count)).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect]
+  split
+  · exact ⟨_, .cons (Effect.SingleRun.lookTop 1).observed
+      (.cons (.may _) (.cons (Effect.SingleRun.revealTopNow count).observed .nil)), rfl⟩
+  · split <;> exact ⟨.nil, .nil, rfl⟩
+
 /-- The name-card choice hands control to its decision, or continues if no candidate exists. -/
 theorem Effect.ObservedFinite.nameCard (kind : CardType) : (Effect.nameCard kind).ObservedFinite := by
   intro s p src env more rest keeps wf reads pending base inserted

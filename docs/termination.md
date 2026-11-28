@@ -324,6 +324,12 @@ The Ruination で同時に処理する Unit の順番を選び、すでに使っ
 
 移動と連動する後続命令は、移動のイベントと効果ごとの失敗時の指定に従う。Charm の支払いと辞退、Shadow Dash の移動後の Might 増加、グループ移動のために選んだ Rune の確定と取り消しをシナリオで照合する。[RadianceF.lean](../RiftboundTest/RadianceF.lean) [UnleashedA.lean](../RiftboundTest/UnleashedA.lean)
 
+### 3av. 閲覧後の公開・ドロー・Recycle と Channel
+
+対象を選んで公開・ドロー・Recycle する処理と、閲覧後に山札に残ったカードを Recycle する処理を停止検査に含める。Recycle するカードが2枚以上なら、順番を指定する抽選入力で待つ。公開の前に一番上のカードを見て Recycle できる置換では、選択後の山札を参照して本来の公開を行う。Channel は、追加の Rune を消耗状態で出す置換を含め、対象の各席を処理してから後続の効果に戻る。[RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean) [DisclosureWork.lean](../Riftbound/Invariant/DisclosureWork.lean)
+
+Command: Attack の Chain で、5枚の閲覧、公開する1枚の選択とドロー、残り4枚の並べ替えを通して停止検査を確認する。公開前に一番上のカードを残す場合と Recycle する場合、Channel で準備状態と消耗状態の Rune が混在する場合も照合する。[RadianceAD.lean](../RiftboundTest/RadianceAD.lean) [SpiritforgedA.lean](../RiftboundTest/SpiritforgedA.lean) [RadianceX.lean](../RiftboundTest/RadianceX.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

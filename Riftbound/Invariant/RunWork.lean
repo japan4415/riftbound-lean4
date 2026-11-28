@@ -84,9 +84,10 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.playReadyUnitTokenAt ..)
   | .prim (.turnEffect _) | .prim (.hideAt ..) | .prim (.empower _) | .prim (.disempower _) | .prim (.spendBuff _)
   | .prim (.allowFacedownInspection _)
-  | .prim (.recycle .self) | .prim (.recycle (.slot _)) | .may _ | .chooseObject ..
+  | .prim (.recycle _) | .recycleLooked | .prim (.channel ..) | .may _ | .chooseObject ..
   | .prim (.lookTop _) | .prim (.recycleTop _) | .prim (.predict _)
-  | .prim (.drawLooked (.revealedDeck _)) | .prim (.recycle (.revealedDeck _))
+  | .prim (.drawLooked _) | .prim (.reveal _) | .prim (.revealNow _)
+  | .prim (.revealTop _) | .prim (.revealTopNow _)
   | .nameCard _ | .rememberNamedCard _ | .guessCardType ..
   | .prim (.deal ..) | .prim (.exchangeDamage ..) | .prim (.markOn ..) | .grant ..
   | .splitDamage .. | .splitUnitDamage .. | .applySplitDamage .. | .applyUnitSplitDamage ..
@@ -182,15 +183,15 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case markOn target note => exact Effect.ObservedFinite.markOn target note
     case draw who amount => exact Effect.ObservedFinite.draw who amount
     case discard who amount => exact Effect.ObservedFinite.discard who amount
-    case drawLooked selector =>
-      cases selector <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
-      exact (Effect.SingleRun.drawRevealed _).observed
-    case recycle selector =>
-      cases selector <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
-      case self => exact Effect.SingleRun.recycleSelf.observed
-      case slot => exact (Effect.SingleRun.recycleSlot _).observed
-      case revealedDeck => exact (Effect.SingleRun.recycleRevealed _).observed
+    case drawLooked selector => exact Effect.ObservedFinite.drawLooked selector
+    case reveal selector => exact Effect.ObservedFinite.reveal selector
+    case revealNow selector => exact Effect.ObservedFinite.revealNow selector
+    case revealTop count => exact Effect.ObservedFinite.revealTop count
+    case revealTopNow count => exact (Effect.SingleRun.revealTopNow count).observed
+    case recycle selector => exact Effect.ObservedFinite.recycle selector
+    case channel who amount extra => exact (Effect.SingleRun.channel who amount extra).observed
     all_goals apply Effect.ObservedFinite.addPrimitive <;> exact supported
+  case recycleLooked => exact .recycleLooked
   case nameCard kind => exact .nameCard kind
   case rememberNamedCard card => exact .rememberNamedCard card
   case guessCardType who unit gear spell => exact .guessCardType who unit gear spell
