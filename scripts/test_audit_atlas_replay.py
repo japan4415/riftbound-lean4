@@ -523,6 +523,53 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed unrelated cards or deck positions"):
             extract_paid_units(replay, alignment)
 
+    def test_field_unit_uses_settled_payment_and_preserves_unused_power(self):
+        unit = {"id": "new", "cardCode": "SFD-155", "type": "unit", "exhausted": True}
+        existing = {**unit, "id": "old"}
+        mind = [{"id": f"m{index}", "cardCode": "OGN-089", "exhausted": False} for index in range(2)]
+        order = [{"id": f"o{index}", "cardCode": "OGN-214", "exhausted": False} for index in range(2)]
+        start = {"hand": [unit], "battlefieldB": [existing], "runeArea": mind + order,
+                 "floatingEnergy": 0, "floatingPower": 1}
+        paid = {**start, "runeArea": [{**rune, "exhausted": True} for rune in mind] + order}
+        placed = {**paid, "hand": [], "battlefieldB": [existing, unit]}
+        counted = {**placed, "battlefieldB": [existing, {**unit, "whiteCounter": 3}]}
+        restored = {**counted, "runeArea": mind + order}
+        settled = {**restored, "runeArea": mind + [{**rune, "exhausted": True} for rune in order]}
+        actions = ("earlier", "payment_batch", "move_card", "adjust_card_counter", "rune_batch", "rune_batch")
+        field = "Trifarian War Camp"
+        records = [(1, "resource", "Player paid 2E — Exhaust 2."),
+                   (2, "board", f"Player played Honest Broker from hand to {field}."),
+                   (4, "resource", "Player readied 2 Mind runes."), (5, "resource", "Player exhausted 2 Order runes.")]
+        logs = {index: {"id": str(index), "text": text, "authorPlayerId": "actor", "actionKind": kind}
+                for index, kind, text in records}
+        frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+                   "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 10,
+                   "players": [{"seat": 0, "id": "actor", "selectedBattlefield": field, "board": board}],
+                   "log": [log for at, log in logs.items() if at <= index],
+                   }} for index, (action, board) in enumerate(zip(actions, (start, paid, placed, counted, restored, settled), strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        row = {"paymentFrame": 1, "placementFrame": 2, "top": "last", "destination": "battlefieldB", "settledPaymentFrame": 5}
+        alignment = {"seats": [{"source": 0, "target": 1}], "battlefields": {"battlefieldB": 0}, "plays": [row]}
+        [result] = extract_paid_units(replay, alignment)
+        self.assertEqual(result["settledFrame"], 5)
+        self.assertEqual([ans["inferredCardPick"]["choice"]["card"]["code"] for ans in result["answers"][:-1]],
+                         ["OGN-214", "OGN-214"])
+        self.assertEqual(result["answers"][-1]["inferredCardPlay"]["play"]["targets"], [
+            {"card": {"code": "OGN-294"}, "location": {"battlefield": {"owner": {"n": 1}, "field": {"code": "OGN-294"}}}},
+        ])
+        self.assertEqual(result["facts"][-1]["battlefieldUnits"]["cards"], [{"code": "SFD-155"}, {"code": "SFD-155"}])
+        placed["floatingPower"] = 0
+        with self.assertRaisesRegex(ValueError, "floating resource pool"):
+            extract_paid_units(replay, alignment)
+        placed["floatingPower"] = 1
+        logs[5]["text"] = "Player exhausted 2 Mind runes."
+        with self.assertRaisesRegex(ValueError, "domains disagree with the correction log"):
+            extract_paid_units(replay, alignment)
+        logs[5]["text"] = "Player exhausted 2 Order runes."
+        counted["battlefieldB"][-1]["exhausted"] = False
+        with self.assertRaisesRegex(ValueError, "may only change the displayed counter"):
+            extract_paid_units(replay, alignment)
+
     def test_spell_after_focus_pass_uses_nonactive_actor_and_battlefield_arrow(self):
         rune = {"id": "rune", "cardCode": "OGN-126", "exhausted": False}
         defender = {"id": "defender", "cardCode": "RAD-107", "exhausted": True}

@@ -200,7 +200,9 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 出力の `players[]` は元記録の提出順。各 `answers` はその席の返却、提出、山札の底への並べ替えを表す。操作列に入れるときは、Leanがマリガンを求める席の順に使う。返却を選んだ順番は推定として出力し、山札の底の順序は前後の札の識別子とドロー記録で照合する。`replacementDraws` と `turnStartDraws` は別々に出力する。`handAfterMulligan` と `deckAfterMulligan` はターン開始ドロー前の照合に使える。
 
-MainでRuneを支払いに使ってからUnitをBaseに置いた記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。Recycleを含む支払いでは、Rune Deckの向きを `"top": "last"` または `"top": "first"` で指定する。出力は、Runeの操作と手札かChampion Zoneから移ったUnitの推定 `answers`。出力の `facts` は、プレイの解決まで進んだ手番号を指定して観測に追加できる。Chainがある場合のPassなどは、記録を見て別に入力する。
+MainでRuneを支払いに使ってUnitを出した記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。Battlefieldに出した場合は `"destination": "battlefieldB"` のように列を指定し、`battlefields` で元記録上の所有席へ対応付ける。Recycleを含む場合や、支払いに使わない種類のリソースがプールに残っている場合は、Rune Deckの向きを `"top": "last"` または `"top": "first"` で指定する。支払いログと前後のプールを照合してから、Runeの操作とUnitの推定 `answers` を出力する。出力の `facts` は、プレイの解決まで進んだ手番号に追加できる。Chainがある場合のPassなどは別に入力する。
+
+Unitを出した直後、消耗させたRuneがすべて戻り、別のRuneを同じ枚数だけ消耗させた記録では、訂正が済んだ位置を `settledPaymentFrame` に指定できる。Runeの識別子と操作ログを照合し、訂正後の支払いを一度だけ出力する。
 
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 

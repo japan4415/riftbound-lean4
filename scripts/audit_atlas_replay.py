@@ -642,8 +642,9 @@ def source_zone(graph: ReplayGraph, board: dict, name: str, label: str) -> dict[
     return rows
 
 
-def check_payment_zones(graph: ReplayGraph, boards: list[dict], label: str, unchanged: tuple[str, ...]) -> None:
-    if any(not natural(board.get(key)) or board[key] != 0
+def check_payment_zones(graph: ReplayGraph, boards: list[dict], label: str, unchanged: tuple[str, ...],
+                        unused: tuple[str, ...] = ()) -> None:
+    if any(not natural(board.get(key)) or board[key] != (boards[0].get(key) if key in unused else 0)
            for key in ("floatingEnergy", "floatingPower") for board in boards):
         raise ValueError(f"{label}: a floating resource pool makes the payment ambiguous")
     for name in unchanged:
@@ -679,19 +680,25 @@ def unit_exhaustions(graph: ReplayGraph, boards: list[dict], seat: dict, catalog
 
 def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, payment: int, placement: int,
                        catalog: ObservationCardCatalog, recorded_cost: tuple[int, Counter] | None,
-                       top: str) -> dict:
+                       top: str, destination: str, field: dict | None,
+                       correction: tuple[int, list[dict], list[dict]] | None) -> dict:
     label = f"RiftAtlas frames {payment} and {placement}"
 
     def read(board: dict, name: str) -> dict[str, dict]:
         return source_zone(graph, board, name, label)
 
     before, paid, placed = boards
-    check_payment_zones(graph, boards, label, ("legend", "deck", "trash", "banished", *ATLAS_BATTLEFIELD_ZONES))
+    unused = ()
+    if recorded_cost is not None:
+        energy, domains = recorded_cost
+        unused = tuple(key for key, spent in (("floatingEnergy", energy), ("floatingPower", domains)) if not spent)
+    stable = ("legend", "deck", "trash", "banished", "base", *ATLAS_BATTLEFIELD_ZONES)
+    check_payment_zones(graph, boards, label, tuple(zone for zone in stable if zone != destination), unused)
 
-    base, after = read(paid, "base"), read(placed, "base")
-    additions = after.keys() - base.keys()
-    if read(before, "base") != base or len(additions) != 1 or any(after.get(identity) != value for identity, value in base.items()):
-        raise ValueError(f"{label}: the existing Base occupants must stay unchanged while one Unit arrives")
+    prior, after = read(paid, destination), read(placed, destination)
+    additions = after.keys() - prior.keys()
+    if read(before, destination) != prior or len(additions) != 1 or any(after.get(identity) != value for identity, value in prior.items()):
+        raise ValueError(f"{label}: existing destination occupants must stay unchanged while one Unit arrives")
     [arrived] = additions
     destinations = []
     for source, kind in (("hand", "hand"), ("champion", "championZone")):
@@ -719,15 +726,29 @@ def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, paym
     else:
         energy, domains = recorded_cost
         answers, facts = rune_payment_from_zones(graph, boards, top, catalog, energy, domains, seat, label)
+    if correction is not None:
+        settled, answers, facts = correction
+        evidence += f" with the Rune payment corrected through frame {settled}"
+    targets = [] if field is None else [{"card": field["field"], "location": {"battlefield": field}}]
     play = {
         "seat": seat, "source": {"card": {"code": code}, "location": {"zone": {"zone": zone}}},
-        "targets": [], "payment": {"energy": energy, "power": sorted(domains.elements())}, "choice": "plain",
+        "targets": targets, "payment": {"energy": energy, "power": sorted(domains.elements())}, "choice": "plain",
     }
     if domains:
         play["unorderedPower"] = True
     answers.append({"inferredCardPlay": {"play": play, "evidence": evidence}})
-    facts.append({"zoneContains": {"zone": base_zone, "cards": [{"code": code}]}})
-    return {"paymentFrame": payment, "placementFrame": placement, "answers": answers, "source": label, "facts": facts}
+    if field is None:
+        facts.append({"zoneContains": {"zone": base_zone, "cards": [{"code": code}]}})
+    else:
+        units = [catalog.identify(card) or token_code(catalog, card) for card in after.values()
+                 if str(card.get("type")).lower() == "unit" and not card.get("hidden", False)]
+        if None in units:
+            raise ValueError(f"{label}: the destination has an unidentified visible Unit")
+        facts.append({"battlefieldUnits": {**field, "controller": seat, "cards": [{"code": code} for code in units]}})
+    report = {"paymentFrame": payment, "placementFrame": placement, "answers": answers, "source": label, "facts": facts}
+    if correction is not None:
+        report["settledFrame"] = settled
+    return report
 
 
 def extract_paid_units(raw: object, anchors: object) -> list[dict]:
@@ -736,6 +757,7 @@ def extract_paid_units(raw: object, anchors: object) -> list[dict]:
     if not isinstance(anchors, dict):
         raise ValueError("the alignment must be a JSON object")
     seats = source_seats(anchors)
+    lanes = source_battlefield_zones(anchors, seats)
     plays = anchors.get("plays")
     if not isinstance(plays, list) or not plays:
         raise ValueError("the alignment needs at least one paid Unit placement")
@@ -755,8 +777,26 @@ def extract_paid_units(raw: object, anchors: object) -> list[dict]:
             raise ValueError("a paid Unit's Rune Deck orientation must be first or last")
         actor, states, boards, target = payment_sequence(graph, frames, seats, payment, placement, "move_card", "placement")
         label = f"RiftAtlas frames {payment} and {placement}"
+        destination = row.get("destination", "base")
+        field = None
+        if destination != "base":
+            if not isinstance(destination, str) or destination not in lanes:
+                raise ValueError(f"{label}: a Unit destination needs a mapped Battlefield column")
+            field, name = selected_field(graph, seat_players(graph, states[2]), seats, lanes[destination], catalog, label)
+            log = actor_log_entry(graph, actor, states[1], states[2], label, "board")
+            if not log.endswith(f" to {name}."):
+                raise ValueError(f"{label}: the placement log must name the mapped destination")
         cost = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label) if top else None
-        report.append(paid_unit_by_runes(graph, boards, target, payment, placement, catalog, cost, top or "first"))
+        correction = None
+        if "settledPaymentFrame" in row:
+            settled = row["settledPaymentFrame"]
+            if not natural(settled) or not placement < settled < len(frames) or not cost or cost[1] or not cost[0]:
+                raise ValueError(f"{label}: settledPaymentFrame needs an Exhaust-only payment log and a later frame")
+            answers, facts = corrected_unit_payment(graph, frames, seats, states, boards, actor, target,
+                                                     placement, settled, cost[0], top, catalog)
+            correction = settled, answers, facts
+        report.append(paid_unit_by_runes(graph, boards, target, payment, placement, catalog,
+                                         cost, top or "first", destination, field, correction))
     return report
 
 
@@ -884,6 +924,80 @@ def rune_payment_from_zones(graph: ReplayGraph, boards: list[dict], top: str, ca
             raise ValueError(f"{label}: the reordered Rune Deck has unidentified cards")
         facts.append({"recordedDeckOrder": {"zone": {"player": {"p": seat, "k": "runeDeck"}},
                                              "cards": [{"code": code} for code in deck], "offset": None}})
+    return answers, facts
+
+
+def check_display_counter(graph: ReplayGraph, before: dict, after: dict, label: str) -> None:
+    changed = 0
+    for zone in ("base", *ATLAS_BATTLEFIELD_ZONES):
+        prior, later = (source_zone(graph, row, zone, label) for row in (before, after))
+        if prior.keys() != later.keys():
+            raise ValueError(f"{label}: a counter adjustment must keep Board occupants unchanged")
+        for key, card in prior.items():
+            updated = later[key]
+            if card == updated:
+                continue
+            old_card, new_card = dict(card), dict(updated)
+            counts = (old_card.pop("whiteCounter", None), new_card.pop("whiteCounter", None))
+            if old_card != new_card or any(value is not None and not natural(value) for value in counts):
+                raise ValueError(f"{label}: a counter adjustment may only change the displayed counter")
+            changed += 1
+    if changed > 1:
+        raise ValueError(f"{label}: a counter adjustment may describe at most one card")
+
+
+def corrected_unit_payment(graph: ReplayGraph, frames: list, seats: dict[int, int], original: list[dict],
+                           boards: list[dict], actor: str, target: int, place: int, settled: int, energy: int,
+                           top: str, catalog: ObservationCardCatalog) -> tuple[list[dict], list[dict]]:
+    states = [original[-1], *(frame_state(graph, frames, index) for index in range(place + 1, settled + 1))]
+    correction_boards, _ = actor_main_boards(graph, states, actor, seats, "Unit payment correction")
+    label = f"RiftAtlas payment correction through frame {settled}"
+    check_payment_zones(graph, [boards[0], *correction_boards], label, ("runeDeck",), ("floatingPower",))
+    check_payment_zones(graph, correction_boards, label,
+                        ("hand", "champion", "legend", "deck", "trash", "banished"),
+                        ("floatingPower",))
+    seat = {"n": target}
+    start = source_zone(graph, boards[0], "runeArea", label)
+    ready, exhausted = 0, 0
+    answers, facts = [], []
+    for offset, (before, after) in enumerate(zip(correction_boards[:-1], correction_boards[1:], strict=True), 1):
+        index = place + offset
+        step_label = f"RiftAtlas frame {index}"
+        row = graph.object(frames[index]) or {}
+        phase = row.get("actionType")
+        if phase == "adjust_card_counter" and row.get("actorPlayerId", actor) == actor:
+            check_payment_zones(graph, [before, after], step_label, ("runeArea",), ("floatingPower",))
+            check_display_counter(graph, before, after, step_label)
+            continue
+        if phase != "rune_batch" or row.get("actorPlayerId") != actor:
+            raise ValueError(f"{step_label}: only Rune correction operations may follow the Unit placement")
+        check_payment_zones(graph, [before, after], step_label, ("base", *ATLAS_BATTLEFIELD_ZONES), ("floatingPower",))
+        log = actor_log_entry(graph, actor, states[offset - 1], states[offset], step_label)
+        match = re.fullmatch(r".+ (readied|exhausted) ([1-9]\d*) (Fury|Calm|Mind|Body|Chaos|Order) runes?\.", log)
+        if not match:
+            raise ValueError(f"{step_label}: expected a recorded Rune ready or Exhaust operation")
+        operation, count, domain = match[1], int(match[2]), match[3].lower()
+        if operation == "readied":
+            if exhausted or ready + count > energy:
+                raise ValueError(f"{step_label}: the original payment must be readied first and exactly once")
+            movement = [after, before, before]
+            ready += count
+        else:
+            if ready != energy or (not exhausted and source_zone(graph, before, "runeArea", label) != start):
+                raise ValueError(f"{step_label}: the correction must first restore the original Rune area")
+            if exhausted + count > energy:
+                raise ValueError(f"{step_label}: the corrected payment exceeds the original Energy")
+            movement = [before, after, after]
+            exhausted += count
+        operation_answers, operation_facts = rune_payment_from_zones(graph, movement, top, catalog,
+                                                                      count, Counter(), seat, step_label)
+        if any(catalog.rune_domains[pick["inferredCardPick"]["choice"]["card"]["code"]] != domain for pick in operation_answers):
+            raise ValueError(f"{step_label}: the changed Rune domains disagree with the correction log")
+        if operation == "exhausted":
+            answers.extend(operation_answers)
+            facts = operation_facts
+    if exhausted != energy or ready != energy:
+        raise ValueError(f"{label}: the corrected payment must fund all of the original Energy")
     return answers, facts
 
 
@@ -1257,7 +1371,7 @@ def main() -> None:
     options.add_argument("--mulligan-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract mulligan answers from a confirmed opening and first turn")
     options.add_argument("--paid-unit-answers", type=Path, metavar="ALIGNMENT.json",
-                         help="extract Rune payments and a Unit placed at Base")
+                         help="extract Rune payments and a Unit placed at Base or a Battlefield")
     options.add_argument("--paid-spell-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract Rune payments and a Spell declared from hand onto an empty Chain")
     options.add_argument("--hide-answers", type=Path, metavar="ALIGNMENT.json",
