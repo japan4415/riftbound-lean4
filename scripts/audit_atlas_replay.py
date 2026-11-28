@@ -17,22 +17,30 @@ LOGICAL_CARDS = Path(__file__).resolve().parents[1] / "data/cards/logical.json"
 
 
 class ReplayGraph:
-    """Resolve one node at a time so shared or circular values are never expanded."""
+    """Read plain version-1 frames or resolve graph-packed frames one node at a time."""
 
     def __init__(self, raw: object):
         if not isinstance(raw, dict) or raw.get("format") != "riftatlas-replay":
             raise ValueError("expected a RiftAtlas replay JSON")
+        self.version = raw.get("version")
+        if (type(self.version) is int and self.version == 1 and "replay" in raw
+                and not {"nodes", "root"} & raw.keys()):
+            replay = raw.get("replay")
+            if not isinstance(replay, dict):
+                raise ValueError("the version-1 replay must contain a replay object")
+            self.nodes = None
+            self.root = replay
+            return
         self.nodes = raw.get("nodes")
         root = raw.get("root")
         if not isinstance(self.nodes, list) or not isinstance(root, dict) or set(root) != {"r"}:
-            raise ValueError("expected the History & Replays JSON with nodes and root")
-        self.version = raw.get("version")
+            raise ValueError("expected nodes and root or a plain version-1 replay")
         self.root = self.object(root)
         if self.root is None:
             raise ValueError("the replay root must be an object")
 
     def resolve(self, value: object) -> object:
-        if not isinstance(value, dict) or set(value) != {"r"}:
+        if self.nodes is None or not isinstance(value, dict) or set(value) != {"r"}:
             return value
         index = value["r"]
         if type(index) is not int or not 0 <= index < len(self.nodes):

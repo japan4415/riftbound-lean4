@@ -67,7 +67,7 @@ class AtlasReplayAuditTest(unittest.TestCase):
         ])
 
     def test_same_format_tag_does_not_confuse_patch_exports_with_native_frames(self):
-        with self.assertRaisesRegex(ValueError, "expected the History & Replays JSON"):
+        with self.assertRaisesRegex(ValueError, "expected nodes and root or a plain version-1 replay"):
             audit({"format": "riftatlas-replay", "version": 1, "commits": [], "origin": {}})
 
     def test_invalid_references_do_not_alias_valid_nodes(self):
@@ -287,6 +287,27 @@ class AtlasReplayAuditTest(unittest.TestCase):
         after.pop()
         with self.assertRaisesRegex(ValueError, "deck slot count"):
             candidates()
+
+    def test_plain_version_one_uses_the_same_audit_and_observation_paths(self):
+        frames = [
+            {"state": {"phase": "in_game", "players": [
+                {"seat": 0, "id": "left", "board": {"score": 0, "deck": [{"id": "__masked__", "r": 8}]}}
+            ]}},
+            {"state": {"phase": "in_game", "gameOutcome": {"winnerPlayerIds": ["left"]},
+                       "players": [{"seat": 0, "id": "left", "board": {"legendXp": 2}}]}},
+        ]
+        plain = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        packed = {"format": "riftatlas-replay", "version": 1, "nodes": [["o", [["frames", frames]]]],
+                  "root": {"r": 0}}
+        anchors = {"seats": [{"source": 0, "target": 1}], "frames": [{"frame": 1, "checkpoint": 12}]}
+        self.assertEqual(audit(plain), audit(packed))
+        self.assertEqual(extract_observations(plain, anchors), extract_observations(packed, anchors))
+        self.assertEqual(audit(plain)["firstInGameFrame"], 0)
+        self.assertIsNone(audit(plain)["firstMulliganFrame"])
+        self.assertTrue(audit(plain)["hasFinalOutcome"])
+        for version in (True, 2):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "expected nodes and root"):
+                audit({**plain, "version": version})
 
 
 if __name__ == "__main__":

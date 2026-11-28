@@ -152,7 +152,7 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 `firstMulliganFrame` と `firstInGameFrame` は元ファイル内の0始まりの位置。マリガン時点の手札・山札について、席ごとに記録上の要素数とカードコードがある要素数を出す。元データに該当ゾーンが無ければ `null`、空の配列なら0。マリガンより後から始まった記録では、その時点の情報を使って初期状態を埋めない。出力には参加者名、カードコード、デッキリストを含めない。
 
-リストの文字列や結果欄の有無、山札にカードコードがあることは、登録リストや並び順の完全性を保証しない。元ファイルのフレーム番号は Lean の手番号と別なので、操作と観測を転記してから照合する。対象は `nodes` と `root` を持つ [RiftAtlas 本体の書き出し](https://riftatlas.com/changelog/2026/week/43) で、同じ形式名を持つ [拡張機能のパッチ記録](https://github.com/EagleVee/riftatlas-replay/blob/main/docs/replay-format.md) は読み込まない。
+リストの文字列や結果欄の有無、山札にカードコードがあることは、登録リストや並び順の完全性を保証しない。元ファイルのフレーム番号は Lean の手番号と別なので、操作と観測を転記してから照合する。`nodes` と `root` を持つ本体の書き出しと、`version: 1` の `replay.frames` に状態が入った書き出しを読める。映像から作られた記録では、画面で確認できた情報を観測として使う。拡張機能のパッチ記録は別形式。 [RiftAtlas 本体の書き出し](https://riftatlas.com/changelog/2026/week/43) [Riftbound Replay Studio](https://riftbound-visualizer.vercel.app/) [拡張機能のパッチ記録](https://github.com/EagleVee/riftatlas-replay/blob/main/docs/replay-format.md)
 
 席と手番号の対応が分かっている場合は、同じコマンドに `--observations ALIGNMENT.json` を付けて、照合に使える観測を出力できる。
 
