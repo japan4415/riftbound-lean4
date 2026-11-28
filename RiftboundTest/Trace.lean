@@ -274,6 +274,27 @@ meta def traceOf (seed turns : Nat) : String :=
     !check p [ready] && !check p [ready, exhausted, ready] &&
     !check ⟨s.playerCount⟩ [] : Option Bool).getD false
 
+-- An Equip cost and its attachment can be checked in order even if the Gear moves again.
+#guard (do
+  let s ← lab
+  let p := s.me
+  let (s, gear) ← put s p "RAD-150" .base
+  let (s, unit) ← put s p "SFD-092" .base
+  let (s, payer) ← put s p "RAD-011" .base
+  let (s, privateCard) ← put s p "OGN-001" .hand
+  let trash := Zone.player p .trash
+  let (after, moved) ← moveObj s gear trash
+  let events := [Event.exhausted privateCard, .exhausted payer, .attached gear unit, .moved gear moved trash]
+  let paid := ReplayPublicEvent.exhaustedCard (cid "RAD-011")
+  let attached := ReplayPublicEvent.attachedCards (cid "RAD-150") (cid "SFD-092")
+  let check (expected : List ReplayPublicEvent) :=
+    (ReplayObservation.checkAt [{ checkpoint := 1, facts := [.eventsInOrder expected] }]
+      1 after events).isOk
+  return check [paid, attached] && !check [attached, paid] &&
+    !check [paid, .attachedCards (cid "RAD-150") (cid "RAD-011")] &&
+    !check [.exhaustedCard (cid "SFD-092"), attached] && !check [.exhaustedCard (cid "OGN-001")] :
+      Option Bool).getD false
+
 -- A played card still has its recorded code if it moved again within the same answer.
 #guard (do
   let s ← lab

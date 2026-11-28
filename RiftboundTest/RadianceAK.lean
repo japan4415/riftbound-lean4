@@ -44,13 +44,31 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let p := s.me
   let (s, blade) ← put s p "RAD-150" .base
   let (s, payer) ← put s p "RAD-011" .base
+  let (s, _) ← put s p "VEN-074" .base
   let (s, chef) ← put s p "SFD-092" .hand
   let (queued, _) ← (step 100 (s.fund p 5) ⟨.player p, .playCard chef ⟨5, []⟩ []⟩).toOption
-  let byResources := settleChain {} 20 queued
-  let byExhaust := settleChain { fromEnd := some 0 } 20 queued
+  let select ← (legalFrameActions queued).find? (fun action => match action.kind with
+    | .putTrigger _ [target] (.pay ..) => target == blade
+    | _ => false)
+  let (item, _) ← (step 100 queued select).toOption
+  let (passed, _) ← (step 100 item ⟨.player p, .pass⟩).toOption
+  let (offer, _) ← (step 100 passed ⟨.player s.you, .pass⟩).toOption
+  let pay : Action := ⟨.player p, .decide true⟩
+  let exhaust : Action := ⟨.player p, .decide false⟩
+  let (byResources, _) ← (step 100 offer pay).toOption
+  let (choosePayer, _) ← (step 100 offer exhaust).toOption
+  let choose : Action := ⟨.player p, .choose payer⟩
+  let (run, steps, prefixEvents) ← chainActionRunPrefix? 8 choosePayer choose
+  let .run _ _ _ (.cons (.prim (.attach ..)) _) :: .finishSpell _ :: _ := run.pending
+    | none
+  let (byExhaust, events) ← (step 100 choosePayer choose).toOption
   let chef' ← (byExhaust.zone (.player p .base)).find? (fun id =>
     (byExhaust.cardDef? id).any (fun d => d.id.code == "SFD-092"))
-  return (byResources.obj? blade).any (·.attached == some chef') &&
+  return (chainActionRunPrefix? 8 offer pay).isSome &&
+    steps > 0 && (chainActionRunPrefix? (steps - 1) choosePayer choose).isNone &&
+    prefixEvents.contains (.exhausted payer) && !prefixEvents.contains (.attached blade chef') &&
+    events.take prefixEvents.length == prefixEvents && events.contains (.attached blade chef') &&
+    (byResources.obj? blade).any (·.attached == some chef') &&
     (byExhaust.obj? blade).any (·.attached == some chef') &&
     !(byResources.obj? payer).any (·.exhausted) && (byExhaust.obj? payer).any (·.exhausted) &&
     byExhaust.hasKw chef' .ganking && (byResources.poolOf p).total == 0 && (byExhaust.poolOf p).total == 0

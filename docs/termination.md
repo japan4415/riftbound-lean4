@@ -330,6 +330,12 @@ The Ruination で同時に処理する Unit の順番を選び、すでに使っ
 
 Command: Attack の Chain で、5枚の閲覧、公開する1枚の選択とドロー、残り4枚の並べ替えを通して停止検査を確認する。公開前に一番上のカードを残す場合と Recycle する場合、Channel で準備状態と消耗状態の Rune が混在する場合も照合する。[RadianceAD.lean](../RiftboundTest/RadianceAD.lean) [SpiritforgedA.lean](../RiftboundTest/SpiritforgedA.lean) [RadianceX.lean](../RiftboundTest/RadianceX.lean)
 
+### 3aw. Chain の途中で生成される装着処理
+
+合法な回答から生じる Chain の開始と効果の展開を、指定した手数以内で追う。実際に生成された Run と Chain Item の終了処理が検査を通れば、その先の入力まで有限に進むことを示す。追跡中に出たイベントは、回答全体のイベント列の先頭に順序どおり残る。通常の優先権に戻る場合は、後続に Combat の参加者を更新するフレームがないことを検査する。[ChainAnswerWork.lean](../Riftbound/Invariant/ChainAnswerWork.lean)
+
+Combat Chef で装着費用を払った後のコピー元の選択と、Blade of the Exile の代替費用で選んだ Unit が消耗してから装着される順序を照合する。[VendettaA.lean](../RiftboundTest/VendettaA.lean) [RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

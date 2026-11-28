@@ -113,6 +113,10 @@ inductive ReplayPublicEvent where
   | buffedUnit (seat : PlayerId)
   /-- This seat Stunned a Unit. -/
   | stunnedUnit (seat : PlayerId)
+  /-- The object with this visible card code became Exhausted. -/
+  | exhaustedCard (card : CardId)
+  /-- The Equipment was attached to the Unit, identified by their visible card codes. -/
+  | attachedCards (gear unit : CardId)
   /-- Damage was dealt to one object. -/
   | damaged (amount : Nat)
   /-- Damage was dealt to the visible card or token with this code. -/
@@ -129,13 +133,23 @@ inductive ReplayPublicEvent where
   | pointsGained (seat : PlayerId) (points : Nat)
 deriving DecidableEq, Repr, ToJson, FromJson
 
-private def replayEventCard (s : GameState) (before : Option GameState)
+private def replayEventCardWhere (visible : GameState → ObjId → Bool)
+    (s : GameState) (before : Option GameState)
     (moves : List (ObjId × ObjId)) (id : ObjId) : Option CardId :=
   let current := moves.foldl (fun id (old, new) => if id == old then new else id) id
-  (s.obj? current).bind (·.kind.cardId?) <|> (do
+  (if visible s current then (s.obj? current).bind (·.kind.cardId?) else none) <|> (do
     let earlier ← before
     let original := moves.foldr (fun (old, new) id => if id == new then old else id) id
+    guard (visible earlier original)
     (earlier.obj? original).bind (·.kind.cardId?))
+
+private def replayEventCard := replayEventCardWhere (fun _ _ => true)
+
+private def visibleBoardEventCard (s : GameState) (id : ObjId) : Bool :=
+  match s.locate id with
+  | some (.player _ .base) | some (.player _ .trash) | some (.player _ .banishment)
+  | some .battlefieldZone => true
+  | _ => false
 
 private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option GameState)
     (moves : List (ObjId × ObjId)) : Event → Option ReplayPublicEvent
@@ -146,6 +160,12 @@ private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option Gam
   | .tokenPlayed p id => some ((replayEventCard s before moves id).elim (.playedToken p) (.playedTokenCode p))
   | .buffedBy _ p => some (.buffedUnit p)
   | .stunnedBy _ p => some (.stunnedUnit p)
+  | .exhausted target =>
+    (replayEventCardWhere visibleBoardEventCard s before moves target).map .exhaustedCard
+  | .attached gear unit => do
+    let gearCode ← replayEventCardWhere visibleBoardEventCard s before moves gear
+    let unitCode ← replayEventCardWhere visibleBoardEventCard s before moves unit
+    return .attachedCards gearCode unitCode
   | .damaged target amount =>
     some ((replayEventCard s before moves target).elim (.damaged amount) (fun card => .damagedCard card amount))
   | .died target controller =>

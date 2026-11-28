@@ -781,6 +781,163 @@ theorem step_liveChainRunAfterPrefix_to_preparedDecision {s initial running : Ga
   · simp only [step, ite_eq_left legal, declared]
     exact full.finish prepared before
 
+/-- Returning to ordinary priority needs no pending combat-participant updates. -/
+def quietChainContinuation : List Frame → Bool
+  | .priority _ :: rest => rest.all (fun frame => !frame.observesCombat)
+  | _ => true
+
+/-- Check the current Run, its Chain Item finish and its ordinary continuation. -/
+def checkedChainRunFrontier (s : GameState) : Bool :=
+  liveChainRunSupported s &&
+    match s.pending.tail with
+    | .finishSpell _ :: tail => (chainAnswerContinuation? tail).any quietChainContinuation
+    | _ => false
+
+private theorem checkedChainRunFrontier_sound {s : GameState} (checked : checkedChainRunFrontier s = true) :
+    liveChainRunSupported s = true ∧
+      ∃ item tail original, s.pending.tail = .finishSpell item :: tail ∧
+        TriggerWorkTail original tail ∧ isOrdinaryDecisionTail original = true ∧
+        (∀ p rest, original = .priority p :: rest → ∀ f ∈ rest, f.observesCombat = false) := by
+  unfold checkedChainRunFrontier at checked
+  obtain ⟨live, continuation⟩ := Bool.and_eq_true_iff.mp checked
+  split at continuation
+  · rename_i item tail stack
+    cases parsed : chainAnswerContinuation? tail with
+    | none => simp [parsed] at continuation
+    | some original =>
+      have quiet : quietChainContinuation original = true := by simpa only [parsed, Option.any_some] using continuation
+      obtain ⟨tracked, ready⟩ := chainAnswerContinuation_sound parsed
+      refine ⟨live, item, tail, original, stack, tracked, ready, ?_⟩
+      intro player rest actual frame member
+      rw [actual, quietChainContinuation, List.all_eq_true] at quiet
+      simpa using quiet frame member
+  · contradiction
+
+/-- Work that can open a Chain Item or expand one of its Run instructions. -/
+def chainRunPrefixFrame : Frame → Bool
+  | .resolveChain | .run .. => true
+  | _ => false
+
+private theorem chainRunPrefixFrame_work {frame : Frame} (ok : chainRunPrefixFrame frame = true) :
+    frame.isWork = true := by
+  cases frame <;> first | rfl | cases ok
+
+private theorem chainRunPrefixStep_cards {s t : GameState} {frame : Frame} {tail : List Frame}
+    {events : List Event} (stack : s.pending = frame :: tail) (ok : chainRunPrefixFrame frame = true)
+    (step : workStep s = some (t, events)) : t.cards = s.cards := by
+  have ordinary : microStep s = some (t, events) := by
+    cases frame <;> simp_all [chainRunPrefixFrame, workStep]
+  obtain ⟨raw, acted, rfl⟩ := microStep_cases ordinary
+  have before : raw.cards = s.cards := by
+    cases frame <;> try (simp [chainRunPrefixFrame] at ok; done)
+    case resolveChain =>
+      simp only [microStep0, stack, Option.some.injEq, Prod.mk.injEq] at acted
+      rw [← acted.1]
+    case run p src env program =>
+      cases program with
+      | nil =>
+        simp only [microStep0, stack, Option.some.injEq, Prod.mk.injEq] at acted
+        rw [← acted.1]
+      | cons effect more =>
+        simp only [microStep0, stack, Option.some.injEq, Prod.mk.injEq] at acted
+        rw [← acted.1]
+        change (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).1.cards = s.cards
+        have same := (runEffect_safe s p src (env.withMight s.mightTable) effect more effectAddPolicy).same
+        unfold SameMeta at same
+        have cards := congrArg GameState.cards same
+        exact cards
+  obtain ⟨_, _, observed⟩ := withTriggers_pending raw (events ++ s.workTransitionEvents raw)
+  rw [observed]
+  exact before
+
+/-- Follow an observed work prefix until the current Chain Run and its tail pass the check. -/
+def findCheckedChainRun : Nat → GameState → Option (GameState × Nat × List Event)
+  | 0, s => if checkedChainRunFrontier s then some (s, 0, []) else none
+  | limit + 1, s =>
+    if checkedChainRunFrontier s then some (s, 0, [])
+    else match s.pending with
+      | f :: _ =>
+        if chainRunPrefixFrame f then do
+          let (next, emitted) ← workStep s
+          let (running, used, later) ← findCheckedChainRun limit next
+          return (running, used + 1, emitted ++ later)
+        else none
+      | [] => none
+
+private theorem findCheckedChainRun_sound {limit : Nat} {s running : GameState} {used : Nat}
+    {events : List Event} (found : findCheckedChainRun limit s = some (running, used, events))
+    (wf : s.WF) : used ≤ limit ∧ AdvancePrefix s running used events ∧
+      running.WF ∧ running.cards = s.cards ∧ checkedChainRunFrontier running = true := by
+  induction limit generalizing s used events with
+  | zero =>
+    by_cases here : checkedChainRunFrontier s = true
+    · simp [findCheckedChainRun, here] at found
+      obtain ⟨rfl, rfl, rfl⟩ := found
+      exact ⟨Nat.le_refl _, by intro fuel prior; simp, wf, rfl, here⟩
+    · simp [findCheckedChainRun, here] at found
+  | succ limit ih =>
+    by_cases here : checkedChainRunFrontier s = true
+    · simp [findCheckedChainRun, here] at found
+      obtain ⟨rfl, rfl, rfl⟩ := found
+      exact ⟨Nat.zero_le _, by intro fuel prior; simp, wf, rfl, here⟩
+    · cases stack : s.pending with
+      | nil => simp [findCheckedChainRun, here, stack] at found
+      | cons frame tail =>
+        by_cases work : chainRunPrefixFrame frame = true
+        · cases step : workStep s with
+          | none => simp [findCheckedChainRun, here, stack, work, step] at found
+          | some result =>
+            obtain ⟨next, emitted⟩ := result
+            cases later : findCheckedChainRun limit next with
+            | none => simp [findCheckedChainRun, here, stack, work, step, later] at found
+            | some result =>
+              obtain ⟨final, steps, notice⟩ := result
+              simp [findCheckedChainRun, here, stack, work, step, later] at found
+              obtain ⟨rfl, rfl, rfl⟩ := found
+              obtain ⟨count, trace, safe, cards, checked⟩ := ih later (workStep_wf wf step)
+              exact ⟨Nat.succ_le_succ count, trace.prepend stack (chainRunPrefixFrame_work work) step, safe,
+                cards.trans (chainRunPrefixStep_cards stack work step), checked⟩
+        · simp [findCheckedChainRun, here, stack, work] at found
+
+/-- Find a certified Chain Run after a declaration, following at most `limit` automatic Run or
+Chain-opening steps. Preserve the actual events through that prefix. -/
+def chainActionRunPrefix? (limit : Nat) (s : GameState) (a : Action) :
+    Option (GameState × Nat × List Event) := do
+  let (initial, before) ← applyDeclaredAction s a
+  let (running, used, later) ← findCheckedChainRun limit initial
+  return (running, used, before ++ later)
+
+/-- An executable prefix check suffices to link a legal Chain declaration or answer to
+the checked Run, preserving the prefix's automatic work and emitted events. -/
+theorem step_chainActionRunPrefix_checked_to_preparedDecision {s initial running : GameState}
+    {a : Action} {limit prefixUsed : Nat} {before emitted : List Event}
+    (wf : s.WF) (legal : Legal s a)
+    (declared : applyDeclaredAction s a = some (initial, before))
+    (reads : MightRead.database initial.cards)
+    (checked : chainActionRunPrefix? limit s a = some (running, prefixUsed, emitted)) :
+    prefixUsed ≤ limit ∧ ∃ t used events, prefixUsed ≤ used ∧ emitted <+: events ∧
+      t.preparePriority.pending.head?.all (fun f => !f.isWork) = true ∧
+      (∀ extra, step (used + extra) s a = advance extra t events) ∧ step used s a = .ok (t, events) := by
+  cases found : findCheckedChainRun limit initial with
+  | none => simp [chainActionRunPrefix?, declared, found] at checked
+  | some result =>
+    obtain ⟨frontier, n, events⟩ := result
+    simp [chainActionRunPrefix?, declared, found] at checked
+    obtain ⟨rfl, rfl, rfl⟩ := checked
+    obtain ⟨bound, entered, safe, cards, supported⟩ :=
+      findCheckedChainRun_sound found (applyDeclaredAction_wf wf legal declared)
+    obtain ⟨live, _, tail, _, stack, tracked, ready, quiet⟩ := checkedChainRunFrontier_sound supported
+    obtain ⟨t, used, later, path, prepared, _⟩ :=
+      advance_liveChainRun_from_prefix safe (cards.symm ▸ reads) live ⟨tail, stack, tracked⟩ ready quiet
+    have full := entered.append path
+    refine ⟨bound, t, n + used, before ++ (events ++ later), by omega,
+      ⟨later, List.append_assoc ..⟩, prepared, ?_, ?_⟩
+    · intro extra
+      simp only [step, ite_eq_left legal, declared]
+      exact full extra before
+    · simp only [step, ite_eq_left legal, declared]
+      exact full.finish prepared before
+
 /-- A final Chain Pass can reach the checked Play after preceding automatic work.
 The supplied prefix preserves that work's events, including any effect sequence expansion. -/
 theorem step_effectPlayAfterChainPrefix_to_preparedDecision {s initial running : GameState}

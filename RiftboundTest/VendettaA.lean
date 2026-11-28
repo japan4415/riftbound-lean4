@@ -355,18 +355,6 @@ meta def awaitCopyChoice : Nat → GameState → Option GameState
     (copied.poolOf p).energy == 0 && (copied.poolOf p).order == 0 &&
     runFrameSupported detach && (detached.cardDef? unit).any (·.id.code == "VEN-074") && detached.mightNow unit == some 3
 
--- Retain the events that precede paying the Equip cost in the current Chain Item.
-private meta def paidAttachment : Nat → GameState → List Event → Option (GameState × List Event)
-  | 0, _, _ => none
-  | fuel + 1, state, events =>
-    match state.pending with
-    | .run _ _ _ (.cons (.prim (.attachPaying ..)) _) :: .finishSpell _ :: _ => some (state, events)
-    | frame :: _ => do
-      if !frame.isWork then none else
-        let (next, emitted) ← workStep state
-        paidAttachment fuel next (events ++ emitted)
-    | _ => none
-
 -- Combat Chef pays the Equip cost before the copied traits are chosen.
 #guard vendettaCase fun s => do
   let p := s.me
@@ -381,14 +369,16 @@ private meta def paidAttachment : Nat → GameState → List Event → Option (G
   let (queued, _) ← (step 100 played take).toOption
   let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
   let finalPass : Action := ⟨.player s.you, .pass⟩
-  let (staged, initial) ← applyDeclaredAction passed finalPass
-  let (running, before) ← paidAttachment 8 staged initial
+  let (running, used, before) ← chainActionRunPrefix? 8 passed finalPass
+  let .run _ _ _ (.cons (.prim (.attachPaying ..)) _) :: .finishSpell _ :: _ := running.pending
+    | none
   let wearer ← running.firstOf p .base "SFD-092"
   let (waiting, events) ← (step 100 passed finalPass).toOption
   let (retaken, replayEvents) ← (advance 100 running before).toOption
   let choice : Action := ⟨.player p, .choose model⟩
   let (done, copied) ← (step 100 waiting choice).toOption
-  return (legalActions passed).contains finalPass && generatedRunsSupported running && liveChainRunSupported running &&
+  return (legalActions passed).contains finalPass && used > 0 &&
+    (chainActionRunPrefix? (used - 1) passed finalPass).isNone && generatedRunsSupported running &&
     events == replayEvents && retaken.pending == waiting.pending &&
     (waiting.poolOf p).energy + 1 == (running.poolOf p).energy &&
     (waiting.poolOf p).order + 1 == (running.poolOf p).order &&
