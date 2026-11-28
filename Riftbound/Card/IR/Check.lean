@@ -405,6 +405,7 @@ def Effect.ok (c : Ctx) : Effect → Bool
   | .banishAndPlayLooked _ fs => FilterList.ok c fs
   | .recycleLooked | .recycleTrashTargets | .recycleRunes | .banishTopForPlay | .playSelfFromTrash .. |
       .banishAndReplayGroup => true
+  | .revealUntilUnit afterLook => !afterLook
   | .recycleFromTrash _ _ _ picked => picked.isEmpty
   | .playCard sel _ _ | .banishAndPlayCard sel _ | .mayPlayCard sel _ |
       .mayPlayPermanents sel _ _ => Selector.ok c sel

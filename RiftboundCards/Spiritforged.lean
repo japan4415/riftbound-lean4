@@ -3377,7 +3377,7 @@ def SFD_115 : CardDef :=
   { SFD_115.meta with
 
     grants := [.triggered (.onSelf .hold) (.of [] (.prim (.score .you (.const 1)))) .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED SFD-116
 /--
@@ -5304,8 +5304,8 @@ def SFD_181 : CardDef :=
   { SFD_181.meta with
 
     abilities := [.passive .always
-      [.keyword (Selector.all .friendly .anywhere [.tag ⟨"Mech"⟩]) { keyword := .shield }]],
-    status := .drafted }
+      [.keyword (Selector.all .you .anywhere [.tag ⟨"Mech"⟩]) { keyword := .shield }]],
+    status := .full }
 
 -- BEGIN GENERATED SFD-182
 /--

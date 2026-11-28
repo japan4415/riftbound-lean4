@@ -4329,12 +4329,11 @@ def OGN_160.meta : CardDef :=
     sets := [⟨"OGN"⟩] }
 -- END GENERATED
 
-/-- Dazzling Aurora. -/
+/-- Dazzling Aurora banishes the Unit before playing it under the Origins erratum. -/
 def OGN_160 : CardDef :=
   { OGN_160.meta with
     abilities := [.triggered { event := .at_ .endOfTurn }
-      (.of [] (.seqOf [.prim (.revealTop 1),
-        .prim (.playFirst (.cons (.ofType .unit) .nil))])) .unlimited],
+      (.of [] (.revealUntilUnit false)) .unlimited],
     status := .drafted }
 
 -- BEGIN GENERATED OGN-161

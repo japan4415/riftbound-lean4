@@ -1,6 +1,7 @@
 module
 
 public import Riftbound.Invariant.RunWorkCore
+import Riftbound.Invariant.OfferedPlayWork
 
 /-!
 # Work that reads card faces or asks for a name or type (I12)
@@ -118,6 +119,45 @@ theorem Effect.ObservedFinite.revealTop (count : Nat) :
   · exact ⟨_, .cons (Effect.SingleRun.lookTop 1).observed
       (.cons (.may _) (.cons (Effect.SingleRun.revealTopNow count).observed .nil)), rfl⟩
   · split <;> exact ⟨.nil, .nil, rfl⟩
+
+private theorem Effect.ObservedFinite.revealUntilUnitStage (afterLook : Bool)
+    (replacement : afterLook = false → (Effect.revealUntilUnit true).ObservedFinite) :
+    (Effect.revealUntilUnit afterLook).ObservedFinite := by
+  apply Effect.ObservedFinite.ofDecisionOrForks
+  intro s p src env more
+  left
+  change ∃ frames, (revealUntilUnitFrames s p src env afterLook more).1 =
+    frames ++ [.run p src env more] ∧ ∀ f ∈ frames, f.FiniteRun
+  unfold revealUntilUnitFrames
+  dsimp only
+  split
+  · exact ⟨[], rfl, by simp⟩
+  · split
+    · rename_i applies
+      have notYet := (Bool.and_eq_true_iff.mp applies).1
+      have first : afterLook = false := by cases afterLook <;> simp_all
+      refine ⟨[_], rfl, ?_⟩
+      intro frame member
+      obtain rfl := List.mem_singleton.mp member
+      exact ⟨_, _, _, _, rfl, .cons (Effect.SingleRun.lookTop 1).observed
+        (.cons (.may _) (.cons (replacement first) .nil))⟩
+    · split
+      · refine ⟨[_], rfl, ?_⟩
+        intro frame member
+        obtain rfl := List.mem_singleton.mp member
+        exact ⟨_, _, _, _, rfl, .cons (.banishAndPlayCard _ _) (.cons .recycleLooked .nil)⟩
+      · refine ⟨[_], rfl, ?_⟩
+        intro frame member
+        obtain rfl := List.mem_singleton.mp member
+        exact ⟨_, _, _, _, rfl, .cons .recycleLooked .nil⟩
+
+/-- The reveal, optional preliminary look, and resulting Play and Recycle reach a decision
+or return to the caller. -/
+theorem Effect.ObservedFinite.revealUntilUnit (afterLook : Bool) :
+    (Effect.revealUntilUnit afterLook).ObservedFinite := by
+  apply Effect.ObservedFinite.revealUntilUnitStage
+  intro _
+  exact .revealUntilUnitStage true (fun impossible => by cases impossible)
 
 /-- The name-card choice hands control to its decision, or continues if no candidate exists. -/
 theorem Effect.ObservedFinite.nameCard (kind : CardType) : (Effect.nameCard kind).ObservedFinite := by

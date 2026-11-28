@@ -5061,8 +5061,12 @@ theorem playSpellStep_frames {s : GameState} {p : PlayerId} {src : ObjId} {env :
       · simp at h
   · simp at h
 
-/-- The player would reveal a card from a Main Deck and has a passive
-ability that says to look at the top card first (Void Hatchling). -/
+/-- The player has a passive ability that precedes a Main Deck reveal with a look. -/
+def GameState.lookBeforeReveal (s : GameState) (p : PlayerId) : Bool :=
+  s.passiveSources.any (fun g => (s.obj? g).any (·.controller == p) &&
+    (s.activeMods g).contains .lookBeforeReveal)
+
+/-- The player would reveal a card from a Main Deck affected by that passive. -/
 def GameState.lookFirst (s : GameState) (p : PlayerId) (env : Env) (sel : Selector) : Bool :=
   (match sel with
     | .var v =>
@@ -5071,8 +5075,30 @@ def GameState.lookFirst (s : GameState) (p : PlayerId) (env : Env) (sel : Select
         (s.obj? o).any (fun x => (s.zone (.player x.owner .mainDeck)).contains o)
       | _ => false
     | _ => false) &&
-    s.passiveSources.any (fun g => (s.obj? g).any (·.controller == p) &&
-      (s.activeMods g).contains .lookBeforeReveal)
+    s.lookBeforeReveal p
+
+/-- Preserve the revealed prefix and resolve the first Unit and subsequent Recycle in that scope.
+The initial look replacement, if present, changes the deck before this prefix is computed. -/
+def revealUntilUnitFrames (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
+    (afterLook : Bool) (rest : EffectList) : List Frame × List Event :=
+  let deck := s.zone (.player p .mainDeck)
+  let resume := Frame.run p src env rest
+  if deck.isEmpty then ([resume], [])
+  else if !afterLook && s.lookBeforeReveal p then
+    let replacement := EffectList.ofList [
+      .prim (.lookTop 1), .may (.prim (.recycleTop .you)), .revealUntilUnit true]
+    ([.run p src env replacement, resume], [])
+  else
+    let others := deck.takeWhile (fun card => !(s.cardDef? card).any (·.hasType .unit))
+    let firstUnit := deck[others.length]?
+    let revealed := others ++ firstUnit.toList
+    let context := { env with lookedCards := others, revealedCards := revealed }
+    let recycle := EffectList.cons .recycleLooked .nil
+    let (context, program) := match firstUnit with
+      | some card => (context.bindPick card false,
+        .cons (.banishAndPlayCard (.var pickVar) .ignoreBase) recycle)
+      | none => (context, recycle)
+    ([.run p src context program, resume], revealed.map (.revealed p))
 
 /-- Spend exactly the resources selected for an instruction (CR 445.1). -/
 def spendResolutionPayment (s : GameState) (p : PlayerId) (src : ObjId) (cost : Cost)
@@ -6574,8 +6600,7 @@ def runPrimEffect (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) (pr :
       | none => skip
   | .revealTop n =>
     -- the player looks at the top card first, and may recycle it, and then the cards are revealed
-    if s.passiveSources.any (fun g => (s.obj? g).any (·.controller == p) &&
-        (s.activeMods g).contains .lookBeforeReveal) then
+    if s.lookBeforeReveal p then
       (s, [.run p src env (.cons (.prim (.lookTop 1)) (.cons (.may (.prim (.recycleTop .you)))
         (.cons (.prim (.revealTopNow n)) es)))], [])
     else
@@ -6781,6 +6806,9 @@ def runEffect1 (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) (e : Eff
       (s, [.run p src known (.cons body .nil), .run p src env es],
         tops.map (fun (q, id) => .revealed q id))
     | none => skip
+  | .revealUntilUnit afterLook =>
+    let result := revealUntilUnitFrames s p src env afterLook es
+    (s, result.1, result.2)
   | .guessCardType who unit gear spell =>
     match who.resolve s p env with
     | some [guesser] => (s, [.guessCardType guesser p src env unit gear spell es], [])

@@ -1029,13 +1029,20 @@ meta def _root_.Riftbound.GameState.keepHand (s : GameState) (p : PlayerId) (c :
   return r.dmg u == some 2
 -- Trinity Force (SFD-115): the unit it is attached to scores 1 point when it holds
 #guard tsf fun s => do
-  let (s1, bf) ← putBf s s.me "SFD-216"
-  let (s2, u) ← putAt s1 s.me "OGN-051" bf
-  let (s3, g) ← put s2 s.me "SFD-115" .base
-  let s4 := s3.modObj g (fun o => { o with attached := some u })
-  let a ← fire s4 [.scored s.me bf false]
-  let b ← fire s3 [.scored s.me bf false]
-  return a.pointsOf s.me == s4.pointsOf s.me + 1 && b.pointsOf s.me == s3.pointsOf s.me
+  let p := s.me
+  let (s, bf) ← putBf s p "SFD-216"
+  let (s, unit) ← putAt s p "OGN-051" bf
+  let (s, gear) ← put s p "SFD-115" .hand
+  let played ← play (s.control p bf) p gear
+  let gear ← played.firstOf p .base "SFD-115"
+  let equipped ← activate played p gear 0 [unit] ⟨0, [.body]⟩
+  let held ← fire equipped [.scored p bf false]
+  let conquered ← fire equipped [.scored p bf true]
+  let bare ← fire played [.scored p bf false]
+  return (equipped.obj? gear).any (·.attached == some unit) &&
+    equipped.mightNow unit == (played.mightNow unit).map (· + 2) &&
+    held.pointsOf p == equipped.pointsOf p + 1 &&
+    conquered.pointsOf p == equipped.pointsOf p && bare.pointsOf p == played.pointsOf p
 
 -- Forgefire Cape (SFD-190): when its unit attacks or defends, 2 damage to all enemy units here
 #guard tsf fun s => do
@@ -1257,6 +1264,15 @@ meta def _root_.Riftbound.GameState.keepHand (s : GameState) (p : PlayerId) (c :
   let (s3, o) ← put s2 s.me "OGN-051" .base
   let (s4, e) ← put s3 s.you "SFD-062" .base
   return s4.hasKw m .shield && !s4.hasKw o .shield && !s4.hasKw e .shield
+
+-- The legend grants Shield to its own Mechs even when both teammates have the same card.
+#guard tsf fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let (s, _) ← put (teamMain labState) p "SFD-181" .legendZone
+  let (s, mine) ← put s p "SFD-062" .base
+  let (s, theirs) ← put s ally "SFD-062" .base
+  return s.kwAmount mine .shield == 1 && s.kwAmount theirs .shield == 0
 
 -- (review) Mechanized Menace: Shield is +1 Might in the damage of a defending Mech
 #guard tsf fun s => do

@@ -1163,6 +1163,13 @@ theorem runEffect1_mem {s : GameState} {p : PlayerId} {src : ObjId} {env : Env} 
        exact Or.inl (addReservedLegendFrame_play _ _ _ _ _))
     | exact Or.inl (recycleLookedStep_mem h)
     | exact Or.inl (recycleTrashStep_mem h)
+    | (unfold revealUntilUnitFrames at h
+       dsimp only at h
+       split at h <;> (try split at h) <;> (try split at h)
+       all_goals simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+       all_goals first
+       | (subst h; exact Or.inl rfl)
+       | (rcases h with rfl | rfl <;> exact Or.inl rfl))
     | exact Or.inl (replayFrames_mem h)
     | exact Or.inl (orderBanishReplayFrames_mem h)
     | exact Or.inl (castLimitedStep_mem h)

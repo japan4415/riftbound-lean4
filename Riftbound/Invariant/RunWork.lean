@@ -122,7 +122,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .planPermanentPlay .. | .finishReducedPermanent .. | .finishFundedPermanent .. | .fundPermanentFromEffect ..
   | .prim (.playAtBase _) | .prim (.playPaying _) | .prim (.playTo ..)
   | .planBanishReplay .. | .banishForReplay .. | .prim (.banishReplay ..) | .cancelBanishReplay ..
-  | .banishAndReplayGroup | .orderBanishReplays ..
+  | .banishAndReplayGroup | .orderBanishReplays .. | .revealUntilUnit _
   | .prim (.healAll _) | .prim (.double _) | .prim (.grantActivation ..) | .prim (.takeControl _)
   | .prim (.activateConquer _) | .prim (.returnChampion _) | .prim (.banishWith _) | .prim (.moveAll ..)
   | .prim (.delayUntilDeath ..) | .prim (.addEnergy _ _ none) | .preventNext _ _ .thisTurn
@@ -357,6 +357,7 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case cancelBanishReplay card => exact .cancelBanishReplay card
   case orderBanishReplays remaining ordered => exact .orderBanishReplays remaining ordered
   case banishAndReplayGroup => exact .banishAndReplayGroup
+  case revealUntilUnit afterLook => exact .revealUntilUnit afterLook
   case animateGear => exact .animateGear
   case addReservedLegend => exact .addReservedLegend
   case addReservedLegendChosen legend => exact .addReservedLegendChosen legend

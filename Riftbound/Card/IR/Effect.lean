@@ -256,6 +256,8 @@ inductive Effect where
   | revealHand (who : PlayerSel) (body : Effect)
   /-- Reveal one top Main Deck card from each listed player and keep those cards for the body. -/
   | revealDeckTops (who : PlayerSel) (body : Effect)
+  /-- Reveal through the first Unit, banish and play it, then Recycle the other revealed cards. -/
+  | revealUntilUnit (afterLook : Bool := false)
   /-- The chosen player guesses a Main Deck card type, then the controller runs that branch. -/
   | guessCardType (who : PlayerSel) (onUnit onGear onSpell : Effect)
   /-- Name a format-legal card of this type and remember it on the source (CR 759-762). -/

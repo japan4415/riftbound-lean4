@@ -4494,21 +4494,59 @@ meta def moveTo (s : GameState) (p : PlayerId) (u : ObjId) (d : MoveDest) :
 -- Dazzling Aurora (OGN-160): at the end of my turn, reveal cards until a unit; play it for free and
 -- recycle the rest
 #guard t fun s => do
-  let (s1, _) ← put s s.me "OGN-160" .base
+  let p := s.me
+  let (s1, source) ← put s p "OGN-160" .base
   let empty := s1.setZone (.player s.me .mainDeck) []
   let (d1, last) ← put empty s.me "OGN-004" .mainDeck
-  let (d2, _) ← put d1 s.me "OGN-136" .mainDeck
+  let (d2, unit) ← put d1 p "OGN-136" .mainDeck
   let (d3, a) ← put d2 s.me "OGN-004" .mainDeck
   let (d4, b) ← put d3 s.me "OGN-004" .mainDeck
   let deck (g : GameState) := g.zone (.player s.me .mainDeck)
-  let go ← fire d4 [.phaseStarted s.me .ending]
+  let effect ← (d4.cardDef? source).bind (fun d => d.allAbilities[0]?.bind Ability.effectDef)
+  let (ordering, events) ← (advance 100 { d4 with
+    pending := [.run p source {} (.cons effect.body .nil), .priority p] } []).toOption
+  let .chancePredict seat _ kept rest :: _ := ordering.pending | none
+  let moved ← events.findSome? (fun
+    | .moved old next (.player owner .banishment) =>
+      if old == unit && owner == p then some next else none
+    | _ => none)
+  let played ← ordering.firstOf p .base "OGN-136"
+  let (go, recycled) ← (step 100 ordering ⟨.chance, .arrange [a, b]⟩).toOption
+  let actualEnding ← fire d4 [.phaseStarted p .ending]
   let theirs ← fire d4 [.phaseStarted s.you .ending]
-  let (e1, _) ← put empty s.me "OGN-004" .mainDeck
-  let (e2, _) ← put e1 s.me "OGN-004" .mainDeck
-  let none_ ← fire e2 [.phaseStarted s.me .ending]
+  let (e1, x) ← put empty p "OGN-004" .mainDeck
+  let (e2, y) ← put e1 p "OGN-004" .mainDeck
+  let (noUnit, noUnitEvents) ← (advance 100 { e2 with
+    pending := [.run p source {} (.cons effect.body .nil), .priority p] } []).toOption
+  let (none_, _) ← (step 100 noUnit ⟨.chance, .arrange [x, y]⟩).toOption
+  let revealed (es : List Event) := es.filterMap (fun
+    | .revealed who card => if who == p then some card else none
+    | _ => none)
   return go.countIn s.me .base "OGN-136" == 1 && (deck go).length == 3 &&
-    (deck go).head? == some last && (deck go).drop 1 == [b, a] && (deck theirs) == deck d4 &&
-    (deck none_).length == 2 && none_.countIn s.me .base "OGN-136" == 0
+    (deck go) == [last, a, b] && (deck theirs) == deck d4 &&
+    seat == p && kept == [last] && rest == [b, a] && revealed events == [b, a, unit] &&
+    events.idxOf (.revealed p unit) < events.idxOf (.banished p p moved) &&
+    events.idxOf (.banished p p moved) < events.idxOf (.played p played) &&
+    events.contains (.played p played) && recycled.contains (.recycled p) &&
+    (match actualEnding.pending with | .chancePredict .. :: _ => true | _ => false) &&
+    revealed noUnitEvents == [y, x] && deck none_ == [x, y] && none_.countIn p .base "OGN-136" == 0
+
+-- A preliminary Void Hatchling look can change the top card before the reveal starts.
+#guard t fun s => do
+  let p := s.me
+  let (s, source) ← put s p "OGN-160" .base
+  let (s, _) ← put s p "SFD-018" .base
+  let (s, tail) ← put (s.setZone (.player p .mainDeck) []) p "OGN-013" .mainDeck
+  let (s, unit) ← put s p "OGN-136" .mainDeck
+  let (s, nonUnit) ← put s p "OGN-004" .mainDeck
+  let (s, top) ← put s p "OGN-004" .mainDeck
+  let (looked, first) ← (advance 100 { s with
+    pending := [.run p source {} (.cons (.revealUntilUnit false) .nil), .priority p] } []).toOption
+  let (done, next) ← (step 100 looked ⟨.player p, .decide true⟩).toOption
+  let revealed := next.filterMap (fun | .revealed _ card => some card | _ => none)
+  return first == [.lookedAt p top] && revealed == [nonUnit, unit] &&
+    done.zone (.player p .mainDeck) == [tail, top, nonUnit] &&
+    done.countIn p .base "OGN-136" == 1
 
 -- Twisted Fate, Gambler (OGN-200): when I attack, reveal the top rune and recycle it; by its
 -- domain: Fury 2 to an enemy unit here and 1 to the other enemy units here, Mind draw 1, Order stun
