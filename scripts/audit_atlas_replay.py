@@ -2197,6 +2197,130 @@ def extract_hides(raw: object, anchors: object) -> list[dict]:
     return report
 
 
+def compose_answers(value: object, label: str) -> list[dict]:
+    if (not isinstance(value, list) or any(not isinstance(answer, dict) or len(answer) != 1
+                                          or "unknown" in answer for answer in value)):
+        raise ValueError(f"{label}: expected an array of replay answers; use a gap segment for an unknown answer")
+    return value
+
+
+def compose_segment(raw: object, anchors: dict, segment: dict) -> tuple[int | None, int | None, dict]:
+    kind = segment.get("kind")
+    if kind in ("actions", "gap"):
+        return segment.get("firstFrame"), segment.get("lastFrame"), {}
+    extractors = {
+        "unit": extract_paid_units, "spell": extract_paid_spells, "move": extract_standard_moves,
+        "hide": extract_hides, "equip": extract_equips,
+    }
+    if not isinstance(kind, str) or kind not in extractors or not isinstance(alignment := segment.get("alignment"), dict):
+        raise ValueError("each source segment needs a supported kind and its alignment or frame range")
+    key = "moves" if kind == "move" else "plays"
+    [report] = extractors[kind](raw, {**anchors, key: [alignment]})
+    if kind in ("move", "equip"):
+        first, last = report["frames"][0], report["frames"][-1]
+    else:
+        first = report["paymentFrame"]
+        last = (max([report["declarationFrame"], *alignment.get("targetFrames", [])]) if kind == "spell"
+                else report.get("settledFrame", report["placementFrame"]))
+    declared_last = segment.get("lastFrame", last)
+    if not natural(declared_last) or declared_last < last:
+        raise ValueError(f"the {kind} segment must include all extracted frames through {last}")
+    return first, declared_last, report
+
+
+def compose_observed_game(raw: object, anchors: object) -> dict:
+    script = extract_observed_opening(raw, anchors)
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if any((graph.object(ref) or {}).get("actionType") in ("rewind_last_action", "forward_last_rewind") for ref in frames):
+        raise ValueError("compose needs the retained timeline after applying source Rewind and Forward")
+    segments = anchors.get("segments")
+    if not isinstance(segments, list) or any(not isinstance(segment, dict) for segment in segments):
+        raise ValueError("the alignment needs a segments array")
+    opening_end = anchors["playFrame"]
+    seats = source_seats(anchors)
+    catalog = observation_card_catalog()
+    answers, observations, mapping, gaps = script["answers"], [], [], []
+
+    def observe(checkpoint, source, facts):
+        if facts:
+            observations.append({"checkpoint": checkpoint, "source": source, "facts": facts})
+
+    def source_range(first, last, kind, before):
+        mapping.append({"firstFrame": first, "lastFrame": last, "kind": kind,
+                        "beforeCheckpoint": before, "afterCheckpoint": len(answers)})
+
+    def gap(first, last, description, candidates):
+        before = len(answers)
+        answers.append({"unknown": {"description": f"RiftAtlas frames {first}–{last}: {description}"}})
+        if candidates:
+            gaps.append({"answer": len(answers), "candidates": candidates})
+        source_range(first, last, "gap", before)
+
+    source_range(anchors["openingFrame"], opening_end, "opening", 0)
+    next_frame = opening_end + 1
+    resolved = []
+    for segment in segments:
+        start, end, report = compose_segment(raw, anchors, segment)
+        if not natural(start) or not natural(end) or not opening_end < start <= end < len(frames):
+            raise ValueError("a segment's frame range must be within the source and after the opening")
+        resolved.append((start, end, segment, report))
+
+    for start, end, segment, report in sorted(resolved, key=lambda item: item[0]):
+        if start < next_frame:
+            raise ValueError(f"source segment starting at frame {start} overlaps an earlier segment")
+        if start > next_frame:
+            gap(next_frame, start - 1, "no replay answers aligned", [])
+        next_frame = end + 1
+        before = len(answers)
+        kind = segment["kind"]
+        label = f"RiftAtlas frames {start}–{end}"
+        if kind == "gap":
+            desc = segment.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                raise ValueError(f"{label}: a gap must describe the missing answer")
+            gap(start, end, desc, compose_answers(segment.get("candidates", []), label))
+            continue
+        checks = segment.get("checks", [])
+        if not isinstance(checks, list):
+            raise ValueError(f"{label}: checks must be an array")
+        if kind == "actions":
+            manual = compose_answers(segment.get("answers"), label)
+            if not manual and not checks:
+                raise ValueError(f"{label}: an actions segment needs answers or source checks")
+            answers.extend(manual)
+        else:
+            settle = compose_answers(segment.get("settle", []), label)
+            triggers = compose_answers(segment.get("triggerAnswers", []), label)
+            observe(before, f"RiftAtlas frame {start - 1}", report.get("beforeFacts", []))
+            answers.extend(report["answers"])
+            answers.extend(settle)
+            observe(len(answers), report.get("source", label), report["facts"])
+            answers.extend(triggers)
+            observe(len(answers), report.get("source", label), report.get("postTriggerFacts", []))
+        for check in checks:
+            if not isinstance(check, dict):
+                raise ValueError(f"{label}: each check needs a source frame and local answer offset")
+            frame, after = check.get("frame"), check.get("after")
+            if not natural(frame) or not start <= frame <= end or not natural(after) or before + after > len(answers):
+                raise ValueError(f"{label}: the check must be inside the segment's frame and answer range")
+            facts = frame_facts(graph, frame_state(graph, frames, frame), seats, catalog, check.get("deckOrders", []))
+            if "only" in check:
+                names = check["only"]
+                available = {name for fact in facts for name in fact}
+                if not isinstance(names, list) or not names or any(not isinstance(name, str) or name not in available for name in names):
+                    raise ValueError(f"{label}: every requested fact must be observable at source frame {frame}")
+                facts = [fact for fact in facts if any(name in names for name in fact)]
+            if not facts:
+                raise ValueError(f"{label}: source frame {frame} has no supported observations")
+            observe(before + after, f"RiftAtlas frame {frame}", facts)
+        source_range(start, end, kind, before)
+
+    if next_frame < len(frames):
+        gap(next_frame, len(frames) - 1, "no replay answers aligned", [])
+    return {**script, "observations": observations, "sourceSegments": mapping, "gapCandidates": gaps}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="local History & Replays JSON file")
@@ -2209,6 +2333,8 @@ def main() -> None:
                          help="extract mulligan answers from a confirmed opening and first turn")
     options.add_argument("--observed-opening", type=Path, metavar="ALIGNMENT.json",
                          help="export an identified Duel opening and its mulligan answers")
+    options.add_argument("--compose", type=Path, metavar="ALIGNMENT.json",
+                         help="assemble an observed Duel, source checks and explicit gaps")
     options.add_argument("--paid-unit-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract Rune payments and a Unit placed at Base or a Battlefield")
     options.add_argument("--paid-spell-answers", type=Path, metavar="ALIGNMENT.json",
@@ -2240,6 +2366,9 @@ def main() -> None:
         elif args.observed_opening is not None:
             anchors = json.loads(args.observed_opening.read_text(encoding="utf-8"))
             report = extract_observed_opening(raw, anchors)
+        elif args.compose is not None:
+            anchors = json.loads(args.compose.read_text(encoding="utf-8"))
+            report = compose_observed_game(raw, anchors)
         elif args.paid_unit_answers is not None:
             anchors = json.loads(args.paid_unit_answers.read_text(encoding="utf-8"))
             report = extract_paid_units(raw, anchors)

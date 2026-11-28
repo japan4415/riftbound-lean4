@@ -2,7 +2,8 @@ import unittest
 from copy import deepcopy
 
 from audit_atlas_replay import (
-    ReplayGraph, apply_manual_restorations, audit, audit_timeline, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
+    ReplayGraph, apply_manual_restorations, audit, audit_timeline, compose_observed_game,
+    extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
     extract_observed_opening, extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
@@ -582,6 +583,31 @@ class AtlasReplayAuditTest(unittest.TestCase):
         self.assertEqual(evidence["players"][1]["battlefield"], {"code": "SFD-221"})
         self.assertEqual([row["observed"]["action"]["actor"]["player"]["p"] for row in result["answers"]],
                          evidence["turnOrder"])
+        frames = raw["replay"]["frames"]
+        frames.extend({"actionType": "end_turn", "state": played} for _ in range(4))
+        answer = {"inferred": {"action": {"actor": {"player": {"p": {"n": 1}}}, "kind": "pass"},
+                               "evidence": "turn ended in the source"}}
+        action = {"kind": "actions", "firstFrame": 4, "lastFrame": 4, "answers": [answer],
+                  "checks": [{"frame": 4, "after": 1, "only": ["score"]}]}
+        missing = {"kind": "gap", "firstFrame": 6, "lastFrame": 6, "description": "the selected card was not recorded",
+                   "candidates": [answer]}
+        composed = compose_observed_game(raw, {**alignment, "segments": [missing, action]})
+        self.assertEqual(composed["answers"][:3], [*result["answers"], answer])
+        self.assertIn("frames 5–5", composed["answers"][3]["unknown"]["description"])
+        self.assertIn("selected card", composed["answers"][4]["unknown"]["description"])
+        self.assertIn("frames 7–7", composed["answers"][5]["unknown"]["description"])
+        self.assertEqual(composed["gapCandidates"], [{"answer": 5, "candidates": [answer]}])
+        self.assertEqual([row["firstFrame"] for row in composed["sourceSegments"]], [1, 4, 5, 6, 7])
+        self.assertEqual(composed["observations"][0]["checkpoint"], 3)
+        self.assertEqual(set().union(*composed["observations"][0]["facts"]), {"score"})
+        with self.assertRaisesRegex(ValueError, "overlaps an earlier segment"):
+            compose_observed_game(raw, {**alignment, "segments": [action, action]})
+        with self.assertRaisesRegex(ValueError, "every requested fact must be observable"):
+            no_fact = {**action, "checks": [{"frame": 4, "after": 1, "only": ["result"]}]}
+            compose_observed_game(raw, {**alignment, "segments": [no_fact]})
+        frames[-1]["actionType"] = "rewind_last_action"
+        with self.assertRaisesRegex(ValueError, "compose needs the retained timeline"):
+            compose_observed_game(raw, {**alignment, "segments": [action]})
         opening["firstPlayerId"] = "p0"
         with self.assertRaisesRegex(ValueError, "choice of first seat must agree"):
             extract_observed_opening(raw, alignment)
