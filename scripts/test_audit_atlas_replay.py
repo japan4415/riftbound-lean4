@@ -1,7 +1,9 @@
 import unittest
 from copy import deepcopy
 
-from audit_atlas_replay import audit, extract_mulligan_answers, extract_observations, extract_paid_units, extract_shuffle_candidates
+from audit_atlas_replay import (
+    audit, extract_mulligan_answers, extract_observations, extract_paid_spells, extract_paid_units, extract_shuffle_candidates,
+)
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
@@ -445,6 +447,48 @@ class AtlasReplayAuditTest(unittest.TestCase):
                 changed["replay"]["frames"][2]["state"]["players"][0]["board"]["base"][0]["id"] = "not-the-source"
                 with self.assertRaisesRegex(ValueError, "single move from hand or Champion Zone"):
                     extract_paid_units(changed, anchors)
+
+    def test_spell_payment_recovers_exhaustion_of_the_same_recycled_rune(self):
+        runes = [{"id": identity, "cardCode": code, "exhausted": False} for identity, code in
+                 (("first", "OGN-214"), ("second", "OGN-089"), ("recycled", "OGN-089"))]
+        reserve = {"id": "reserve", "cardCode": "OGN-214"}
+        spell = {"id": "spell", "cardCode": "RAD-152", "type": "spell"}
+        before = {"hand": [spell], "runeArea": runes, "runeDeck": [reserve], "floatingEnergy": 0, "floatingPower": 0}
+        funded = {**before, "runeArea": [{**rune, "exhausted": True} for rune in runes[:2]],
+                  "runeDeck": [runes[2], reserve]}
+        placed = {**funded, "hand": []}
+        entry = {"id": "chain", "byPlayerId": "actor", "sourceCardId": "spell", "fromZone": "hand", "card": spell}
+        log = {"id": "payment", "authorPlayerId": "actor", "actionKind": "resource",
+               "text": "Player paid 3E / 1P — Exhaust 3 · Recycle 1 Mind rune."}
+        frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 2,
+            "players": [{"seat": 0, "id": "actor", "board": board}],
+            "chainEntries": [entry] if action == "chain_add" else [], "log": [log] if action != "earlier" else [],
+        }} for action, board in zip(("earlier", "payment_batch", "chain_add"), (before, funded, placed), strict=True)]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        alignment = {"seats": [{"source": 0, "target": 1}], "plays": [{
+            "paymentFrame": 1, "declarationFrame": 2, "top": "last", "targets": [], "choice": {"mode": {"index": 4}},
+        }]}
+        [result] = extract_paid_spells(replay, alignment)
+        picks = [row["inferredCardPick"]["choice"] for row in result["answers"][:-1]]
+        self.assertEqual([(pick["kind"], pick["card"]["code"], pick["exhausted"]) for pick in picks], [
+            ("runeExhaust", "OGN-214", False), ("runeExhaust", "OGN-089", False),
+            ("runeExhaust", "OGN-089", False), ("runeRecycle", "OGN-089", True),
+        ])
+        play = result["answers"][-1]["inferredCardPlay"]["play"]
+        self.assertEqual(play["payment"], {"energy": 3, "power": ["mind"]})
+        self.assertEqual(play["choice"], {"mode": {"index": 4}})
+        self.assertTrue(play["unorderedPower"])
+        self.assertEqual(result["facts"][-1]["chainOrder"]["items"], [
+            {"spell": {"controller": {"n": 1}, "card": {"code": "RAD-152"}}},
+        ])
+        log["text"] = log["text"].replace("Mind", "Order")
+        with self.assertRaisesRegex(ValueError, "domains disagree"):
+            extract_paid_spells(replay, alignment)
+        log["text"] = log["text"].replace("Order", "Mind")
+        entry["sourceCardId"] = "different"
+        with self.assertRaisesRegex(ValueError, "remove that Spell from hand"):
+            extract_paid_spells(replay, alignment)
 
 
 if __name__ == "__main__":

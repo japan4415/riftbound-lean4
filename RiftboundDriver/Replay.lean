@@ -232,6 +232,8 @@ structure ReplayCardPlay where
   targets : List ReplayCardReference
   /-- The exact declared payment, if available. -/
   payment? : Option RunePool.Payment := none
+  /-- The source recorded the Power spent by domain, without specifying symbol order. -/
+  unorderedPower? : Option Bool := none
   /-- The stated Flow price, before discounts, if available. -/
   flowCost? : Option Cost := none
   /-- The stated discard, including an explicit decision to decline it. -/
@@ -576,11 +578,15 @@ def ReplayCardPlay.fromAction? (s : GameState) (action : Action) : Option Replay
 
 private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
     Except String (Action × Bool) := do
+  let matchesPayment (payment : RunePool.Payment) := play.payment?.all fun recorded =>
+    if play.unorderedPower?.getD false then
+      recorded.energy == payment.energy && decide (recorded.power.Perm payment.power)
+    else recorded == payment
   let matching := (legalFrameActions s).filter fun action =>
     action.actor == .player play.seat && match action.kind with
     | .playCard id payment targets flowCost discard pick =>
       play.source.matches s id && ReplayCardReference.matchesOrdered s play.targets targets &&
-        play.payment?.all (· == payment) && play.flowCost?.all (some · == flowCost) &&
+        matchesPayment payment && play.flowCost?.all (some · == flowCost) &&
         play.discard?.all (fun declared => declared.matches s discard) &&
         play.choice?.all (fun declared => some declared == ReplayPlayChoice.ofPick? s pick) &&
         play.playerTarget?.all (some · == pick.withoutDeflectPayment.playerTarget) &&
@@ -590,7 +596,7 @@ private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
         (s.cardDef? id).any (fun card =>
           (s.activationAt id index).any (fun (grant, ability) => grant.isNone && card.championPlay.contains ability)) &&
         targets.isEmpty && play.targets.isEmpty && discards.isEmpty && targetPlayer.isNone &&
-        banisher.isNone && costObject.isNone && play.payment?.all (· == payment.base) &&
+        banisher.isNone && costObject.isNone && matchesPayment payment.base &&
         play.flowCost?.isNone && play.discard?.all (· == .none) && play.choice?.all (· == .plain) &&
         play.playerTarget?.isNone && play.deflectPayment?.isNone
     | _ => false
