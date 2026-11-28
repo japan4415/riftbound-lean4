@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from dataclasses import dataclass
+from itertools import permutations
 import json
 import re
 from pathlib import Path
@@ -200,9 +202,28 @@ def source_seats(anchors: dict) -> dict[int, int]:
     return result
 
 
-def observation_card_catalog() -> tuple[dict[str, str], set[str]]:
-    """Use the same logical IDs as the verifier and omit ambiguous printing aliases."""
+@dataclass(frozen=True)
+class ObservationCardCatalog:
+    printings: dict[str, set[str]]
+    names: dict[tuple[str, str], set[str]]
+    runes: set[str]
+
+    def identify(self, card: dict) -> str | None:
+        code = card.get("cardCode")
+        if not isinstance(code, str):
+            return None
+        matches = self.printings.get(code.casefold())
+        if matches is None and CARD_CODE.fullmatch(code):
+            name, kind = card.get("name"), card.get("type")
+            if isinstance(name, str) and isinstance(kind, str):
+                matches = self.names.get((name.replace("’", "'").casefold(), kind.casefold()))
+        return next(iter(matches)) if matches and len(matches) == 1 else None
+
+
+def observation_card_catalog() -> ObservationCardCatalog:
+    """Use logical card IDs from registered printings or an unambiguous full title and type."""
     aliases: dict[str, set[str]] = {}
+    names: dict[tuple[str, str], set[str]] = {}
     runes = set()
     cards = json.loads(LOGICAL_CARDS.read_text(encoding="utf-8"))["cards"]
     for card in cards:
@@ -211,27 +232,35 @@ def observation_card_catalog() -> tuple[dict[str, str], set[str]]:
             runes.add(logical)
         printings = {code.split("/", 1)[0] for code in card["printings"]}
         for code in printings | {logical} | set(card["printings"]):
-            aliases.setdefault(code, set()).add(logical)
-    return {code: next(iter(ids)) for code, ids in aliases.items() if len(ids) == 1}, runes
+            aliases.setdefault(code.casefold(), set()).add(logical)
+        name, subtitle = card["name"], card.get("subtitle")
+        titles = [f"{name}, {subtitle}" if subtitle else name]
+        if "legend" in card["types"]:
+            titles.extend(f"{tag}, {name}" for tag in card["tags"])
+        for title in titles:
+            for kind in card["types"]:
+                names.setdefault((title.replace("’", "'").casefold(), kind), set()).add(logical)
+    return ObservationCardCatalog(aliases, names, runes)
 
 
-def identified_card_slots(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict] | None]:
+def identified_card_slots(graph: ReplayGraph, entries: list,
+                          catalog: ObservationCardCatalog) -> list[tuple[str, dict] | None]:
     """Keep the source slot of each independently identified, unmasked card face."""
     cards = [graph.object(entry) or {} for entry in entries]
     ids = Counter(card["id"] for card in cards if isinstance(card.get("id"), str))
     found = []
     for card in cards:
-        identity, code = card.get("id"), card.get("cardCode")
+        identity = card.get("id")
         if (isinstance(identity, str) and identity and not identity.startswith("__") and ids[identity] == 1
-                and card.get("hidden", False) is False and isinstance(code, str) and code in codes):
-            found.append((codes[code], card))
+                and card.get("hidden", False) is False and (code := catalog.identify(card)) is not None):
+            found.append((code, card))
         else:
             found.append(None)
     return found
 
 
-def identified_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
-    return [slot for slot in identified_card_slots(graph, entries, codes) if slot is not None]
+def identified_cards(graph: ReplayGraph, entries: list, catalog: ObservationCardCatalog) -> list[tuple[str, dict]]:
+    return [slot for slot in identified_card_slots(graph, entries, catalog) if slot is not None]
 
 
 def mapped_player_ids(players: dict[int, dict], seats: dict[int, int]) -> dict[str, int]:
@@ -242,7 +271,7 @@ def mapped_player_ids(players: dict[int, dict], seats: dict[int, int]) -> dict[s
 
 
 def deck_order_facts(graph: ReplayGraph, players: dict[int, dict], seats: dict[int, int],
-                     requests: object, codes: dict[str, str]) -> list[dict]:
+                     requests: object, catalog: ObservationCardCatalog) -> list[dict]:
     if not isinstance(requests, list):
         raise ValueError("deckOrders must be a list")
     facts, used = [], set()
@@ -263,7 +292,7 @@ def deck_order_facts(graph: ReplayGraph, players: dict[int, dict], seats: dict[i
             raise ValueError("a deck order's partial flag must be a boolean")
         board = graph.object(players[source].get("board")) or {}
         entries = zone_entries(graph, board.get(OPENING_ZONES[zone]))
-        slots = identified_card_slots(graph, entries or [], codes)
+        slots = identified_card_slots(graph, entries or [], catalog)
         ordered = slots if top == "first" else slots[::-1]
         slices: list[tuple[int | None, list[str]]]
         if partial:
@@ -289,7 +318,7 @@ def deck_order_facts(graph: ReplayGraph, players: dict[int, dict], seats: dict[i
 
 
 def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
-                codes: dict[str, str], rune_ids: set[str], deck_orders: object) -> list[dict]:
+                catalog: ObservationCardCatalog, deck_orders: object) -> list[dict]:
     players = seat_players(graph, state)
     if seats.keys() - players.keys():
         raise ValueError("a mapped source seat is absent from the selected state")
@@ -308,14 +337,14 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
             if count is not None:
                 facts.append({"zoneCount": {"zone": {"player": {"p": seat, "k": name}}, "count": count}})
         for zone in PUBLIC_ZONES:
-            seen = identified_cards(graph, zone_entries(graph, board.get(zone)) or [], codes)
+            seen = identified_cards(graph, zone_entries(graph, board.get(zone)) or [], catalog)
             if seen:
                 facts.append({"zoneContains": {"zone": {"player": {"p": seat, "k": zone}},
                                                "cards": [{"code": code} for code, _ in seen]}})
         entries = zone_entries(graph, board.get("runeArea")) or []
-        runes = identified_cards(graph, entries, codes)
+        runes = identified_cards(graph, entries, catalog)
         if runes and len(runes) == len(entries) and all(
-                code in rune_ids and type(rune.get("exhausted")) is bool for code, rune in runes):
+                code in catalog.runes and type(rune.get("exhausted")) is bool for code, rune in runes):
             facts.append({"runeStates": {"seat": seat, "runes": [
                 {"card": {"code": code}, "exhausted": rune["exhausted"]} for code, rune in runes]}})
     identities = mapped_player_ids(players, seats)
@@ -327,7 +356,7 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
     if (winners and all(isinstance(winner, str) and winner in identities for winner in winners)
             and len(set(winners)) == len(winners)):
         facts.append({"result": {"result": {"won": {"winners": [{"n": identities[winner]} for winner in winners]}}}})
-    return facts + deck_order_facts(graph, players, seats, deck_orders, codes)
+    return facts + deck_order_facts(graph, players, seats, deck_orders, catalog)
 
 
 def frame_state(graph: ReplayGraph, frames: list, index: int) -> dict:
@@ -351,7 +380,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
     if not isinstance(stream, str) or not stream.strip():
         raise ValueError("the alignment stream must be a nonempty string")
     ordered = len(pairs) > 1 or "stream" in anchors
-    codes, rune_ids = observation_card_catalog()
+    catalog = observation_card_catalog()
     observations = []
     used_frames = set()
     for pair in pairs:
@@ -367,7 +396,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
         used_frames.add(index)
         state = frame_state(graph, frames, index)
         try:
-            facts = frame_facts(graph, state, seats, codes, rune_ids, pair.get("deckOrders", []))
+            facts = frame_facts(graph, state, seats, catalog, pair.get("deckOrders", []))
         except ValueError as error:
             raise ValueError(f"source frame {index}: {error}") from error
         if not facts:
@@ -381,6 +410,26 @@ def extract_observations(raw: object, anchors: object) -> dict:
     return {"observations": observations}
 
 
+def opening_deck_candidates(deck: list, hand: list, answer: int, index: int, zone: dict, limit: int) -> dict:
+    if any(slot is None for slot in deck + hand):
+        raise ValueError(f"answer {answer} has an unidentified card in the opening hand or deck")
+    identities = {card["id"] for _, card in deck + hand}
+    if len(identities) != len(deck) + len(hand):
+        raise ValueError(f"answer {answer} repeats a card identity across the opening hand and deck")
+    top_orders = sorted(set(permutations(code for code, _ in hand)))
+    if len(top_orders) > limit:
+        raise ValueError(f"answer {answer} has more than {limit} possible orders for the opening draw")
+    evidence = f"order inferred from the deck and opening draw in RiftAtlas frame {index}"
+    if not hand:
+        evidence = f"order inferred from the Rune Deck in RiftAtlas frame {index}"
+    remaining = [code for code, _ in deck]
+    return {"answer": answer, "candidates": [{"inferredChance": {
+        "outcome": {"deckOrder": {"zone": zone, "cards": [
+            {"code": code} for code in (*prefix, *remaining)
+        ]}}, "evidence": evidence,
+    }} for prefix in top_orders]}
+
+
 def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
     graph = ReplayGraph(raw)
     frames = graph.frames()
@@ -390,19 +439,21 @@ def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
     shuffles = anchors.get("shuffles")
     if not isinstance(shuffles, list) or not shuffles:
         raise ValueError("the alignment needs at least one shuffle")
-    codes, _ = observation_card_catalog()
+    catalog = observation_card_catalog()
     used, table = set(), []
 
-    def read_deck(index: int, seat: int, zone: str, top: str) -> tuple[object, list]:
+    def read_board(index: int, seat: int) -> tuple[object, dict]:
         player = seat_players(graph, frame_state(graph, frames, index)).get(seat)
         if player is None:
             raise ValueError(f"source frame {index} is missing the mapped seat")
-        board = graph.object(player.get("board")) or {}
+        return player.get("id"), graph.object(player.get("board")) or {}
+
+    def read_deck(index: int, board: dict, zone: str, top: str) -> list:
         entries = zone_entries(graph, board.get(OPENING_ZONES[zone]))
         if not entries:
             raise ValueError(f"source frame {index} has no slots for the selected deck")
-        slots = identified_card_slots(graph, entries, codes)
-        return player.get("id"), slots if top == "first" else slots[::-1]
+        slots = identified_card_slots(graph, entries, catalog)
+        return slots if top == "first" else slots[::-1]
 
     for shuffle in shuffles:
         if not isinstance(shuffle, dict):
@@ -411,9 +462,6 @@ def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
         if not natural(answer) or answer == 0 or answer in used:
             raise ValueError("shuffle alignments need distinct positive answer numbers")
         used.add(answer)
-        before_index, after_index = shuffle.get("beforeFrame"), shuffle.get("afterFrame")
-        if not all(natural(index) for index in (before_index, after_index)) or not before_index < after_index < len(frames):
-            raise ValueError(f"answer {answer} needs a beforeFrame earlier than an afterFrame within the replay")
         source, zone, top = shuffle.get("source"), shuffle.get("zone"), shuffle.get("top")
         if not natural(source) or source not in seats or zone not in ("mainDeck", "runeDeck"):
             raise ValueError(f"answer {answer} needs a mapped source seat and a Main Deck or Rune Deck")
@@ -422,8 +470,31 @@ def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
         max_candidates = shuffle.get("maxCandidates")
         if "maxCandidates" in shuffle and (not natural(max_candidates) or max_candidates == 0):
             raise ValueError(f"answer {answer} needs a positive maxCandidates")
-        left_player, before = read_deck(before_index, source, zone, top)
-        right_player, after = read_deck(after_index, source, zone, top)
+        target_zone = {"player": {"p": {"n": seats[source]}, "k": zone}}
+        if "openingFrame" in shuffle:
+            index = shuffle["openingFrame"]
+            if "beforeFrame" in shuffle or "afterFrame" in shuffle or not natural(index) or not 0 < index < len(frames):
+                raise ValueError(f"answer {answer} needs a valid openingFrame and its preceding setup state")
+            initial = frame_state(graph, frames, index - 1)
+            opening = frame_state(graph, frames, index)
+            if initial.get("phase") != "first_player_choice" or opening.get("phase") != "mulligan":
+                raise ValueError(f"answer {answer} must name the opening draw after the first player choice")
+            _, board = read_board(index, source)
+            deck = read_deck(index, board, zone, top)
+            hand = []
+            if zone == "mainDeck":
+                entries = zone_entries(graph, board.get("hand")) or []
+                if len(entries) != 4:
+                    raise ValueError(f"answer {answer} needs all four opening hand slots")
+                hand = identified_card_slots(graph, entries, catalog)
+            table.append(opening_deck_candidates(deck, hand, answer, index, target_zone, max_candidates or 64))
+            continue
+        before_index, after_index = shuffle.get("beforeFrame"), shuffle.get("afterFrame")
+        if not all(natural(index) for index in (before_index, after_index)) or not before_index < after_index < len(frames):
+            raise ValueError(f"answer {answer} needs a beforeFrame earlier than an afterFrame within the replay")
+        left_player, left_board = read_board(before_index, source)
+        right_player, right_board = read_board(after_index, source)
+        before, after = read_deck(before_index, left_board, zone, top), read_deck(after_index, right_board, zone, top)
         if left_player and right_player and left_player != right_player:
             raise ValueError(f"answer {answer} changes the source player at the mapped seat")
         if len(before) != len(after):
@@ -444,7 +515,7 @@ def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
         if not positions:
             raise ValueError(f"answer {answer} has no identified output slots")
         order = {"positions": positions, "size": len(before), "source": f"RiftAtlas frames {before_index} and {after_index}",
-                 "zone": {"player": {"p": {"n": seats[source]}, "k": zone}}}
+                 "zone": target_zone}
         if max_candidates is not None:
             order["maxCandidates"] = max_candidates
         table.append({"answer": answer, "cardOrder": order})

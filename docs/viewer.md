@@ -167,7 +167,7 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 一つの対応表に複数のフレームを指定すると、元ファイルのフレーム番号順に照合する。各フレームは指定した範囲内で、前のフレームと同じ手か、それより後の手に一致する必要がある。同じゲームに別々の元記録の観測を入れる場合は、対応表の `stream` に記録ごとに異なる名前を指定する。`stream` を指定すれば、一つずつ取り込んだフレームも同じ記録の順序で照合できる。
 
-明示されたXP、対応付けできた手番プレイヤーと勝者、BaseとTrashで確認できたカードも抽出する。既知の刷り違いは同じ論理カードIDに変換し、伏せ札と重複した識別子はカードの観測から外す。Runeは、全てのカードと消耗状態を確認できたときに照合する。勝者は記録の `winnerPlayerIds` から読み取る。
+明示されたXP、対応付けできた手番プレイヤーと勝者、BaseとTrashで確認できたカードも抽出する。登録済みの印刷番号は大文字・小文字をそろえて論理カードIDに変換する。未登録の印刷番号でも、記録された正式名称と型が台帳の1枚に一致すればそのIDを使う。伏せ札と重複した識別子はカードの観測から外す。Runeは、全てのカードと消耗状態を確認できたときに照合する。勝者は記録の `winnerPlayerIds` から読み取る。
 
 元記録で山札の全カードと向きを確認できる場合は、対象の `frames` 行に `"deckOrders": [{"source": 0, "zone": "mainDeck", "top": "last"}]` を追加する。`zone` は `mainDeck` または `runeDeck`、`top` は元の配列の先頭が山札の一番上なら `first`、末尾が一番上なら `last` を指定する。この指定ではカードコードを上から順に `recordedDeckOrder` として出力する。伏せ札や識別できないカードを含む場合は、そのフレームでエラーを返す。
 
@@ -184,6 +184,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 ```
 
 同じ識別子とカードコードを両方のフレームで確認できる札には、シャッフル前の位置も付ける。札を追跡できない位置には、確認できたコードだけを出す。Lean側では、指定した席の山札が実際にシャッフル待ちで、枚数が一致することも検査する。
+
+初手を引いた直後の記録では、`shuffles` の `beforeFrame` と `afterFrame` の代わりに `openingFrame` を指定できる。前のフレームが先手選択、指定したフレームがマリガンの開始で、Main Deck には初手4枚と残りの山札、Rune Deck には山札全体のカードが見えている必要がある。`top` は残った山札の向きを示す。初手の4枚は同じコードを区別せず、可能な引き順をすべて試す。各候補は対象の山札と出典を持つ `inferredChance` になる。`maxCandidates` を指定すると、許容する初手の並びの上限を変えられる。
 
 ```sh
 .lake/build/bin/riftbound-replay inspect INPUT.json 2 next.json

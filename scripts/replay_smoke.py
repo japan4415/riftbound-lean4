@@ -1956,6 +1956,66 @@ def check_atlas_shuffle_candidates(folder: Path, command: Callable[..., str], sa
         entry["checkpoints"] for entry in saved["games"]]
 
 
+def check_atlas_opening_draw(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
+    inputs = deepcopy(saved["input"])
+    game = inputs["games"][0]
+    steps = view["games"][0]["steps"]
+    opening = next(row for row in steps if all(len(row["state"]["zones"].get(f"p{seat}.hand", [])) == 4
+                                               for seat in (0, 1)))
+    checkpoint = opening["i"]
+    catalog = {obj: card["card"] for row in steps[:checkpoint + 1] for obj, card in row["state"]["new"].items()}
+
+    def source_cards(zone):
+        return [{"id": f"source-{item}", "cardCode": catalog[str(item)]}
+                for item in opening["state"]["zones"][f"p0.{zone}"]]
+
+    hand, main, runes = (source_cards(zone) for zone in ("hand", "mainDeck", "runeDeck"))
+    seat = {"n": 0}
+    zones = {kind: {"player": {"p": seat, "k": kind}} for kind in ("hand", "mainDeck", "runeDeck")}
+
+    def codes(cards):
+        return [{"code": card["cardCode"]} for card in cards]
+
+    game["observations"] = [{"checkpoint": checkpoint, "source": "opening hand and remaining decks", "facts": [
+        {"visibleZoneContains": {"viewer": seat, "zone": zones["hand"], "cards": codes(hand)}},
+        {"zoneCount": {"zone": zones["hand"], "count": 4}},
+        *({"recordedDeckOrder": {"zone": zones[kind], "cards": codes(cards), "offset": None}}
+          for kind, cards in (("mainDeck", main), ("runeDeck", runes))),
+    ]}]
+    game["answers"] = game["answers"][:checkpoint]
+    unknown = {"unknown": {"description": "opening draw and remaining deck were recorded"}}
+    game["answers"][:2] = [unknown, unknown]
+
+    atlas, alignment, table = (folder / f"atlas-opening-{kind}.json" for kind in ("frames", "alignment", "gaps"))
+    atlas.write_text(json.dumps({"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+        {"state": {"phase": "first_player_choice"}},
+        {"state": {"phase": "mulligan", "players": [{"seat": 4, "board": {
+            "deck": main[::-1], "hand": hand, "runeDeck": runes[::-1],
+        }}]}},
+    ]}}), encoding="utf-8")
+    alignment.write_text(json.dumps({"seats": [{"source": 4, "target": 0}], "shuffles": [
+        {"answer": answer, "openingFrame": 1, "source": 4, "zone": zone, "top": "last"}
+        for answer, zone in ((1, "mainDeck"), (2, "runeDeck"))
+    ]}), encoding="utf-8")
+    table.write_bytes(subprocess.check_output([sys.executable, "-B", ROOT / "scripts/audit_atlas_replay.py",
+                                               atlas, "--shuffle-candidates", alignment]))
+    rows = json.loads(table.read_bytes())
+    candidates = rows[0]["candidates"]
+    assert len(candidates) == len(set(permutations(card["cardCode"] for card in hand)))
+    compared = inspect_game(folder, command, inputs, 1, gaps=table)["gapComparison"]
+    assert len(compared["branches"]) == len(candidates)
+    for branch in compared["branches"]:
+        assert branch["checkpoint"] == checkpoint and "failure" not in branch
+        assert [entry["answer"] for entry in branch["inexactAnswers"]] == [1, 2]
+        assert branch["matchedObservations"] == [{"observation": 0, "matchedAt": checkpoint,
+                                                  "source": "opening hand and remaining decks"}]
+    rows[0]["candidates"] = [candidates[0]]
+    rows[0]["candidates"][0]["inferredChance"]["outcome"]["deckOrder"]["zone"] = zones["runeDeck"]
+    table.write_text(json.dumps(rows), encoding="utf-8")
+    [failed] = inspect_game(folder, command, inputs, 1, gaps=table)["gapComparison"]["branches"]
+    assert failed["checkpoint"] == 0 and "different deck" in failed["failure"]["message"]
+
+
 def check_duel_observations(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
     inputs = deepcopy(saved["input"])
     game = inputs["games"][0]
@@ -2175,6 +2235,7 @@ def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, eliminat
     check_atlas_observations(folder, command, saved, view)
     check_ordered_atlas_observations(folder, command, saved, view)
     check_atlas_shuffle_candidates(folder, command, saved, view)
+    check_atlas_opening_draw(folder, command, saved, view)
     check_public_events(folder, command, saved, view)
 
     group_archive = folder / "group-move-archive.json"

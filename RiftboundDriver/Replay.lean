@@ -108,6 +108,8 @@ inductive ReplayChance where
   | cardOrder (cards : List CardId)
   /-- Complete output order when the source tracked distinct copies by position. -/
   | cardOrderByPosition (cards : List ReplayPositionedCard)
+  /-- Complete logical order of the shuffled deck belonging to the named seat and zone. -/
+  | deckOrder (zone : Zone) (cards : List CardId)
   /-- The Battlefield selected by a random draw. -/
   | battlefield (card : CardId)
 deriving DecidableEq, Repr, ToJson, FromJson
@@ -783,6 +785,19 @@ theorem ReplayPositionedCard.resolveOrder_rename (cards : List ReplayPositionedC
           | ok ids => simp [ih, more, Except.map, bind, Except.bind, pure, Except.pure]
     · rfl
 
+private def resolveCardOrder (s : GameState) (cards : List CardId) (candidates : List ObjId) :
+    Except String (Action × Bool) := do
+  if cards.length != candidates.length then
+    throw s!"the card order has {cards.length} cards but needs {candidates.length}"
+  let mut remaining := candidates
+  let mut order := []
+  for card in cards do
+    let some id := remaining.find? (fun id => replayCardCode s id == some card)
+      | throw s!"card order contains an unavailable copy of {card.code}"
+    order := id :: order
+    remaining := remaining.erase id
+  return (⟨.chance, .arrange order.reverse⟩, decide cards.Nodup)
+
 private def ReplayChance.resolve (outcome : ReplayChance) (s : GameState) :
     Except String (Action × Bool) := do
   match outcome, ReplayChanceDecision.pending s with
@@ -792,21 +807,17 @@ private def ReplayChance.resolve (outcome : ReplayChance) (s : GameState) :
     return (⟨.chance, .pick index⟩, matching.length == 1)
   | .battlefield _, _ => throw "no random Battlefield selection is pending"
   | .cardOrder cards, some (.cardOrder candidates) =>
-    if cards.length != candidates.length then
-      throw s!"the card order has {cards.length} cards but needs {candidates.length}"
-    let mut remaining := candidates
-    let mut order := []
-    for card in cards do
-      let some id := remaining.find? (fun id => replayCardCode s id == some card)
-        | throw s!"card order contains an unavailable copy of {card.code}"
-      order := id :: order
-      remaining := remaining.erase id
-    return (⟨.chance, .arrange order.reverse⟩, decide cards.Nodup)
+    resolveCardOrder s cards candidates
   | .cardOrder _, _ => throw "no random card order is pending"
   | .cardOrderByPosition cards, some (.cardOrder candidates) => do
     let order ← ReplayPositionedCard.resolveOrder cards (replayCardCode s) candidates
     return (⟨.chance, .arrange order⟩, true)
   | .cardOrderByPosition _, _ => throw "no random card order is pending"
+  | .deckOrder zone cards, _ => do
+    let some (.chanceShuffle target) := s.pending.head?
+      | throw "the recorded deck shuffle is not pending"
+    unless target == zone do throw "the pending shuffle belongs to a different deck"
+    resolveCardOrder s cards (s.zone target)
 
 /-- Resolve a replay answer at the decision it answers. The flag records whether the
 input uniquely determines the choice and contains no explicit inference. -/

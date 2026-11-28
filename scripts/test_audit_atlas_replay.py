@@ -309,6 +309,48 @@ class AtlasReplayAuditTest(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "expected nodes and root"):
                 audit({**plain, "version": version})
 
+    def test_opening_snapshot_uses_hand_permutations_and_recorded_deck_order(self):
+        def card(key, code, **extra):
+            return {"id": key, "cardCode": code, **extra}
+
+        deck = [card("tail", "OGN-030"), card("top", "UNL-120A")]
+        hand = [card("a", "RAD-086A"), card("b", "RAD-086a/167"),
+                card("c", "OGN-001"), card("d", "OGN-001")]
+        runes = [card("r1", "SFD-R06B", name="Order Rune", type="rune"),
+                 card("r2", "UNL-R05A", name="Chaos Rune", type="rune")]
+        opening = {"phase": "mulligan", "players": [{"seat": 4, "board": {
+            "deck": deck, "hand": hand, "runeDeck": runes,
+        }}]}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+            {"state": {"phase": "first_player_choice"}}, {"state": opening}, {"state": opening},
+        ]}}
+        draw = {"answer": 1, "openingFrame": 1, "source": 4, "zone": "mainDeck", "top": "last"}
+        rune_order = {**draw, "answer": 2, "zone": "runeDeck", "top": "first"}
+        anchors = {"seats": [{"source": 4, "target": 1}], "shuffles": [draw, rune_order]}
+
+        def candidate_orders(row):
+            orders = [candidate["inferredChance"]["outcome"]["deckOrder"] for candidate in row["candidates"]]
+            return [[card["code"] for card in order["cards"]] for order in orders]
+
+        first, second = extract_shuffle_candidates(raw, anchors)
+        options = candidate_orders(first)
+        self.assertEqual(len(options), 6)
+        self.assertEqual(len({tuple(codes) for codes in options}), 6)
+        self.assertTrue(all(sorted(codes[:4]) == ["OGN-001"] * 2 + ["RAD-086"] * 2 and
+                            codes[4:] == ["UNL-120", "OGN-030"] for codes in options))
+        self.assertEqual(candidate_orders(second), [["OGN-214", "OGN-166"]])
+        draw["maxCandidates"] = 5
+        with self.assertRaisesRegex(ValueError, "more than 5 possible orders"):
+            extract_shuffle_candidates(raw, anchors)
+        del draw["maxCandidates"]
+        draw["openingFrame"] = 2
+        with self.assertRaisesRegex(ValueError, "after the first player choice"):
+            extract_shuffle_candidates(raw, anchors)
+        draw["openingFrame"] = 1
+        hand[0]["id"] = deck[0]["id"]
+        with self.assertRaisesRegex(ValueError, "repeats a card identity"):
+            extract_shuffle_candidates(raw, anchors)
+
 
 if __name__ == "__main__":
     unittest.main()
