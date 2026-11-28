@@ -1442,10 +1442,12 @@ meta def _root_.Riftbound.GameState.keepHand (s : GameState) (p : PlayerId) (c :
   let (s2, _) ← put s1 s.me "OGN-051" .base
   let (s3, _) ← putAt s2 s.you "OGN-001" s.bf0
   let (s4, _) ← put s3 s.you "SFD-030" .base
-  let r ← play s4 s.me c
+  let (s5, _) ← put s4 s.you "VEN-058" .base
+  let r ← play s5 s.me c
   return r.countIn s.me .hand "OGN-051" == 1 && r.countIn s.you .hand "OGN-001" == 1 &&
-    r.countIn s.you .hand "SFD-030" == 1 && (r.zone .battlefieldZone).length ==
-      (s4.zone .battlefieldZone).length - 1 && (r.zone (.player s.me .base)).all (fun o =>
+    r.countIn s.you .hand "SFD-030" == 1 && r.countIn s.you .hand "VEN-058" == 1 &&
+    (r.zone .battlefieldZone).length == (s5.zone .battlefieldZone).length - 1 &&
+    (r.zone (.player s.me .base)).all (fun o =>
         (r.cardDef? o).any (fun d => d.hasType .rune))
 
 -- Bonds of Strength (SFD-151): two different friendly units each have +1 Might
@@ -1900,6 +1902,16 @@ meta def _root_.Riftbound.GameState.soldiers (s : GameState) (p : PlayerId) : Na
   let r ← play s4 s.me c
   return r.tired a == some false && r.tired b == some true
 
+-- On the Hunt readies only the caster's Units in 2v2.
+#guard tsf fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let (s, spell) ← put (teamMain labState) p "SFD-204" .hand
+  let (s, mine) ← put s p "OGN-051" .base
+  let (s, theirs) ← put s ally "OGN-051" .base
+  let done ← play ((s.tire mine).tire theirs) p spell
+  return done.tired mine == some false && done.tired theirs == some true
+
 -- (review) Jayce: the gear is played ignoring its Energy cost, but its Power cost is paid
 #guard tsf fun s => do
   let (s1, c) ← put s s.me "SFD-084" .hand
@@ -2039,8 +2051,9 @@ meta def _root_.Riftbound.GameState.soldiers (s : GameState) (p : PlayerId) : Na
   let a ← play s3 s.me c [jae]
   let b ← play s3 s.me c [other]
   let e ← fire s3 [.chosenBySpell s.you jae]
+  let ability ← fire s3 [.chosenByAbility s.me jae]
   return a.handN s.me == s3.handN s.me && b.handN s.me + 1 == s3.handN s.me &&
-    e.handN s.me == s3.handN s.me
+    e.handN s.me == s3.handN s.me && ability.handN s.me == s3.handN s.me
 
 -- Irelia, Fervent (SFD-057): +1 Might this turn when she is chosen or readied
 #guard tsf fun s => do

@@ -4038,7 +4038,8 @@ def applyPrim (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) :
       | some sel => onSelected s p src env sel (fun t id => (t.addTurnFxOn p id effect, [])))
   | .returnChampion sel => onSelected s p src env sel (returnChampion p)
   | .extraTurn ps =>
-    (ps.resolve s p env).map (fun l => ({ s with extraTurns := s.extraTurns ++ l }, []))
+    -- Each effect inserts its turns immediately after the current turn (CR 735, 738).
+    (ps.resolve s p env).map (fun l => ({ s with extraTurns := l ++ s.extraTurns }, []))
   | .lookTop n => some (s, ((s.zone (.player p .mainDeck)).take n).map (Event.lookedAt p))
   | .choose sel => (sel.eval s p src env).map (fun ids => (s, ids.flatMap (chosenAt s p src)))
   | .activateConquer sel =>

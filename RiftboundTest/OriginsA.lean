@@ -797,6 +797,23 @@ meta def t (f : GameState → Option Bool) : Bool :=
   return a.mightNow e == (s3.mightNow e).map (· - 2) && a.mightNow f == s3.mightNow f &&
     b.mightNow f == some 1 && b.mightNow e == s3.mightNow e
 
+-- Moving Ahri before the ability resolves changes what counts as "here".
+#guard t fun s => do
+  let p := s.me
+  let field := s.bf0
+  let (s, ahri) ← putAt s p "OGN-119" field
+  let (s, foe) ← putAt s s.you "OGN-116" field
+  let offered := insertTriggers (s.detect [.combatStarted field p]) (below s.pending)
+  let (waiting, _) ← (advance 100 { s with pending := offered } []).toOption
+  let pick ← (legalFrameActions waiting).find? (fun action => match action.kind with
+    | .putTrigger _ [target] (.pay ..) => target == foe
+    | _ => false)
+  let (chain, _) ← (step 100 waiting pick).toOption
+  let unchanged := settleChain {} 12 chain
+  let moved := settleChain {} 12 (recallFx false chain ahri).1
+  return unchanged.mightNow foe == (s.mightNow foe).map (· - 2) &&
+    moved.mightNow foe == s.mightNow foe
+
 -- Anivia (OGN-148): 3 damage to every enemy unit here when she attacks
 #guard t fun s => do
   let (s1, v) ← putAt s s.me "OGN-148" s.bf0
@@ -1042,6 +1059,20 @@ meta def t (f : GameState → Option Bool) : Bool :=
   return a.countNamed s.you .base "Recruit" == 1 && a.countNamed s.me .base "Recruit" == 0 &&
     b.countNamed s.me .base "Recruit" == 0 && b.countNamed s.you .base "Recruit" == 0
 
+-- A teammate's turn is outside Viktor's opponent-turn trigger.
+#guard t fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let enemy : PlayerId := ⟨2⟩
+  let s := GameState.empty { mode := .teamDuel, ruleSet := .coreOnly } labState.cards
+  let s := { s with phase := .main, turn := 3, turnOrder := Mode.teamTurnOrder true }
+  let (s, viktor) ← put s p "OGN-117" .base
+  let (s, ownPlay) ← put s p "OGN-013" .base
+  let (s, allyPlay) ← put s ally "OGN-013" .base
+  let watches (actor active : PlayerId) (unit : ObjId) : Bool :=
+    ({ s with active := some active }.detect [.played actor unit]).any (·.source == viktor)
+  return watches p enemy ownPlay && !watches p ally ownPlay && !watches ally enemy allyPlay
+
 -- Noxian Drummer creates one exhausted Recruit after moving to a Battlefield.
 -- Returning to a Base with friendly Units does not trigger it again.
 #guard t fun s => do
@@ -1177,6 +1208,20 @@ meta def t (f : GameState → Option Bool) : Bool :=
   -- each deals its Might to the other; Snapvine (Might 6) takes 7 and dies
   return (a.obj? e).map (·.damage) == (s3.mightNow c).map Int.toNat && (s3.mightNow c) == some 6 &&
     a.countIn s.me .trash "OGN-149" == 1 && (a.obj? g).map (·.damage) == some 0
+
+-- The two hits are attributed to each Unit's controller before lethal cleanup.
+#guard t fun s => do
+  let p := s.me
+  let q := s.you
+  let (s, vine) ← put s p "OGN-149" .base
+  let (s, foe) ← putAt s q "OGN-116" s.bf0
+  let d ← s.cardDef? vine
+  let effect ← d.allAbilities[0]?.bind Ability.effectDef
+  let context : Env := { slots := [.obj foe] }
+  let (hit, _, events) := runEffect s p vine context effect.body .nil effectAddPolicy
+  return events == [.damaged foe 6, .damaged vine 7] &&
+    hit.damageMarks[foe.n]? == some [(some p, 6)] &&
+    hit.damageMarks[vine.n]? == some [(some q, 7)]
 
 -- Challenge: the damage is each unit's Might (the survivor shows it), and two units of Might 5
 -- kill each other
@@ -1515,6 +1560,23 @@ meta def t (f : GameState → Option Bool) : Bool :=
   let b ← play s2 s.me d
   let e ← play (s2.setZone (.player s.me .runeDeck) []) s.me d
   return tired a == tired s1 + 1 && tired b == tired s2 + 2 && e.handN s.me == s2.handN s.me
+
+-- A teammate's Rune Deck cannot supply Catalyst's missing second Rune.
+#guard t fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let s := GameState.empty { mode := .teamDuel, ruleSet := .coreOnly } labState.cards
+  let s := { s with
+    phase := .main, active := some p, turn := 3, pending := [.priority p]
+    turnOrder := Mode.teamTurnOrder true }
+  let (s, spell) ← put s p "OGN-138" .hand
+  let (s, _) ← put s p "OGN-007" .runeDeck
+  let (s, teammateRune) ← put s ally "OGN-042" .runeDeck
+  let (s, _) ← put s p "OGN-013" .mainDeck
+  let done ← play s p spell
+  let rune ← done.firstOf p .base "OGN-007"
+  return done.tired rune == some true && (done.zone (.player p .runeDeck)).isEmpty &&
+    (done.zone (.player ally .runeDeck)).contains teammateRune && done.countIn p .hand "OGN-013" == 1
 
 -- Disintegrate: damage that is already there counts; a buff keeps a unit from being lethal
 #guard t fun s => do
@@ -6248,6 +6310,30 @@ meta def moveTo (s : GameState) (p : PlayerId) (u : ObjId) (d : MoveDest) :
     w3.turnShift == 2 && o1.active == some s.me && o2.active == some s.you &&
     o1.turnFx.isEmpty && e1.channelCount == 2 && e2.channelCount == 3 && e1.turnShift == 1 &&
     plain.turnShift == 0
+
+-- The second resolved Time Warp inserts its owner's turn before an earlier queued turn (CR 738).
+#guard t fun labState => do
+  let first : PlayerId := ⟨0⟩
+  let second : PlayerId := ⟨2⟩
+  let fourth : PlayerId := ⟨3⟩
+  let s := GameState.empty { mode := .teamDuel, ruleSet := .coreOnly } labState.cards
+  let s := { s with phase := .main, turn := 3, active := some first, turnOrder := Mode.teamTurnOrder true }
+  let (s, earlier) ← put s fourth "OGN-122" .hand
+  let (s, later) ← put s second "OGN-122" .hand
+  let (s, earlier) ← moveObj s earlier .chain
+  let (s, later) ← moveObj s later .chain
+  let earlierBody ← (s.cardDef? earlier).bind (·.spellEffect)
+  let laterBody ← (s.cardDef? later).bind (·.spellEffect)
+  let (scheduled, _) ← (advance 100 { s with pending := [
+    .run fourth earlier {} (.cons earlierBody.body .nil),
+    .run second later {} (.cons laterBody.body .nil)] } []).toOption
+  let turnA := beginTurnStep scheduled []
+  let turnB := beginTurnStep turnA []
+  let regular := beginTurnStep turnB []
+  return scheduled.extraTurns == [second, fourth] && turnA.active == some second &&
+    turnB.active == some fourth && regular.active == (beginTurnStep s []).active &&
+    scheduled.countIn fourth .banishment "OGN-122" == 1 &&
+    scheduled.countIn second .banishment "OGN-122" == 1
 
 -- Blind Fury (OGN-025): the top card of the opponent's Main Deck: a unit or gear is played, free,
 -- by me (it stays the opponent's card: it goes to their Trash when it dies); a spell is banished

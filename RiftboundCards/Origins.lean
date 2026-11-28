@@ -3175,7 +3175,7 @@ def OGN_117 : CardDef :=
       { event := .play, subject := Selector.all .you .anywhere [],
         condition := .opponentTurn }
       (.of [] (.prim (.create "Recruit" (.const 1) .atBase false))) .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED OGN-118
 /--
@@ -3225,15 +3225,13 @@ def OGN_119.meta : CardDef :=
 
 /-- Ahri, Inquisitive. -/
 def OGN_119 : CardDef :=
+  let effect := EffectDef.of [.targetOf .one .enemy .here [.ofType .unit]]
+    (.grant (.slot 0) (.mightMinusMin .it (.const 2) 1) .thisTurn)
+  let effect := { effect with recheckTargets := true }
   { OGN_119.meta with
-    abilities :=
-      [.triggered (.onSelf .attack)
-        (.of [.targetOf .one .enemy .here [.ofType .unit]]
-          (.grant (.slot 0) (.mightMinusMin .it (.const 2) 1) .thisTurn)) .unlimited,
-       .triggered (.onSelf .defend)
-        (.of [.targetOf .one .enemy .here [.ofType .unit]]
-          (.grant (.slot 0) (.mightMinusMin .it (.const 2) 1) .thisTurn)) .unlimited],
-    status := .drafted }
+    abilities := [.triggered (.onSelf .attack) effect .unlimited,
+      .triggered (.onSelf .defend) effect .unlimited],
+    status := .full }
 
 -- BEGIN GENERATED OGN-120
 /--
@@ -3322,7 +3320,7 @@ def OGN_122.meta : CardDef :=
 def OGN_122 : CardDef :=
   { OGN_122.meta with
     spellEffect := some (.of [] (.seqOf [.prim (.extraTurn .you), .prim (.banish .self)])),
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED OGN-123
 /--
@@ -3721,10 +3719,10 @@ def OGN_138.meta : CardDef :=
 def OGN_138 : CardDef :=
   { OGN_138.meta with
     spellEffect := some (.of []
-      (.bind ⟨"runes"⟩ (.count (Selector.all .friendly .inRuneDeck []))
+      (.bind ⟨"runes"⟩ (.count (Selector.all .you .inRuneDeck []))
         (.seqOf [.prim (.channel .you (.const 0) (.const 2)),
           .ifThen (.cmp .lt (.var ⟨"runes"⟩) (.const 2)) (.prim (.draw .you (.const 1))) .nop]))),
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED OGN-139
 /--
@@ -4007,12 +4005,11 @@ def OGN_149.meta : CardDef :=
 
 /-- Carnivorous Snapvine. -/
 def OGN_149 : CardDef :=
+  let effect := EffectDef.of [.targetOf .one .enemy .atBattlefield [.ofType .unit]]
+    (.prim (.exchangeDamage .self (.slot 0)))
   { OGN_149.meta with
-    abilities := [.triggered (.onSelf .play)
-      (.of [.targetOf .one .enemy .atBattlefield [.ofType .unit]]
-        (.seqOf [.prim (.deal (.slot 0) (.mightOf .self)), .prim (.deal .self (.mightOf (.slot 0)))]))
-      .unlimited],
-    status := .drafted }
+    abilities := [.triggered (.onSelf .play) { effect with recheckTargets := true } .unlimited],
+    status := .full }
 
 -- BEGIN GENERATED OGN-150
 /--
@@ -5071,11 +5068,11 @@ def OGN_188.meta : CardDef :=
 
 /-- Zaunite Bouncer. -/
 def OGN_188 : CardDef :=
+  let effect := EffectDef.of [.targetOf .one .any .atBattlefield [.ofType .unit, .notSelf]]
+    (.prim (.returnToHand (.slot 0)))
   { OGN_188.meta with
-    abilities := [.triggered (.onSelf .play)
-      (.of [.targetOf .one .any .atBattlefield [.ofType .unit, .notSelf]]
-        (.prim (.returnToHand (.slot 0)))) .unlimited],
-    status := .drafted }
+    abilities := [.triggered (.onSelf .play) { effect with recheckTargets := true } .unlimited],
+    status := .full }
 
 -- BEGIN GENERATED OGN-189
 /--

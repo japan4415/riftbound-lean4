@@ -4160,7 +4160,7 @@ def SFD_142 : CardDef :=
 
     abilities := [.triggered (.onSelf .chosen) (.of [] (.prim (.draw .you (.const 1))))
       .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED SFD-143
 /--
@@ -4306,10 +4306,9 @@ def SFD_147.meta : CardDef :=
 def SFD_147 : CardDef :=
   { SFD_147.meta with
 
-    spellEffect := some (.of [] (.seqOf [
-      .prim (.returnToHand (Selector.all .any .anywhere [.ofType .unit])),
-      .prim (.returnToHand (Selector.all .any .anywhere [.ofType .gear]))])),
-    status := .drafted }
+    spellEffect := some (.of []
+      (.prim (.returnToHand (Selector.all .any .anywhere [.either (.ofType .unit) (.ofType .gear)])))),
+    status := .full }
 
 -- BEGIN GENERATED SFD-148
 /--
@@ -5993,8 +5992,8 @@ def SFD_204 : CardDef :=
   { SFD_204.meta with
 
     spellEffect := some (.of []
-      (.prim (.ready (Selector.all .friendly .anywhere [.ofType .unit])))),
-    status := .drafted }
+      (.prim (.ready (Selector.all .you .anywhere [.ofType .unit])))),
+    status := .full }
 
 -- BEGIN GENERATED SFD-205
 /--
