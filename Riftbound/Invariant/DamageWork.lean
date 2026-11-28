@@ -304,7 +304,8 @@ private theorem sendHome_silent (s : GameState) (id : ObjId) : (sendHome s id).2
   · split <;> rfl
   · rfl
 
-private theorem recallFx_noAttach (ex : Bool) (s : GameState) (id : ObjId) :
+/-- Recalling an object cannot schedule an attachment replacement. -/
+theorem recallFx_noAttach (ex : Bool) (s : GameState) (id : ObjId) :
     NoAttach (recallFx ex s id).2 := by
   have moved : NoAttach (sendHome s id).2 := sendHome_silent s id ▸ NoAttach.nil
   let recalled := if (s.obj? id).any (·.loc.isSome) && ((sendHome s id).1.obj? id).any (·.loc.isNone) then

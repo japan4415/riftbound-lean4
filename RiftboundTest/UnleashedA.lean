@@ -2228,10 +2228,11 @@ private meta def killedForPlay (events : List Event) (owner : PlayerId) (before 
   let (s, rune) ← put (s.fund p 0) p "OGN-007" .base
   let s := s.modObj rune (fun o => { o with runeDomain := some .fury, exhausted := false })
   let env : Env := { slots := [.obj bf] }
-  let body := Effect.prim (.move (Selector.all .you .atBase [.ofType .unit]) (.at_ (.slot 0)))
+  let instruction := Effect.prim (.move (Selector.all .you .atBase [.ofType .unit]) (.at_ (.slot 0)))
   let resolve (t : GameState) := (advance 100 { t with
-    pending := [.run p first env (.cons body .nil)] } []).toOption
-  let answer (t : GameState) (yes : Bool) := (step 100 t ⟨.player p, .decide yes⟩).toOption
+    pending := [.run p first env (.cons instruction .nil), .priority p] } []).toOption
+  let pick (yes : Bool) : Action := ⟨.player p, .decide yes⟩
+  let answer (t : GameState) (yes : Bool) := (step 100 t (pick yes)).toOption
   let (question, _) ← resolve s
   let (choices, _) ← answer question true
   let .eitherDo _ _ _ (.fundMoveFee _ _ [.rune _ false] false)
@@ -2240,7 +2241,10 @@ private meta def killedForPlay (events : List Event) (owner : PlayerId) (before 
   let (declined, _) ← answer staged false
   let (moved, _) ← answer staged true
   let (prevented, _) ← resolve (s.addTurnFxOn p second .cannotMove)
-  return (staged.poolOf p).total == 0 && (staged.zone (.player p .base)).contains rune &&
+  return instruction.observedWorkSupported && decisionRunAnswerWorkSupported question (pick true) &&
+    decisionRunAnswerWorkSupported choices (pick false) &&
+    decisionRunAnswerWorkSupported staged (pick true) && decisionRunAnswerWorkSupported staged (pick false) &&
+    (staged.poolOf p).total == 0 && (staged.zone (.player p .base)).contains rune &&
     declined.zone (.player p .base) == s.zone (.player p .base) &&
     (moved.poolOf p).spent == 1 && !(moved.zone (.player p .base)).contains rune &&
     [first, second].all (fun id => (moved.obj? id).any (fun o => o.loc == some bf && !o.exhausted)) &&

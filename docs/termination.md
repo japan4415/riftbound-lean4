@@ -318,6 +318,12 @@ Heimerdinger による一部置換、Dragonsoul Sage で Energy を確保して�
 
 The Ruination で同時に処理する Unit の順番を選び、すでに使った置換の候補を選び直すことを確かめた。Hidden Blade のドロー、Deathgrip の Might 増加、Hexplosive Minefield のターン終了時のトークン登場もシナリオで照合した。[OriginsA.lean](../RiftboundTest/OriginsA.lean) [SpiritforgedA.lean](../RiftboundTest/SpiritforgedA.lean) [RadianceAO.lean](../RiftboundTest/RadianceAO.lean)
 
+### 3au. 効果による移動と移動費用
+
+実際に到着できる Unit を確認してから移動費用を提示する。支払いに使う Rune や即時 Add を選ぶ間は盤面や Rune Pool を保ち、支払いを確定したときにだけ Add を実行する。支払い後に移動の成立を再確認するところまで、有限の手順で次の入力か残りの命令に進むことを示した。強制移動では選ばれたプレイヤーの費用を使い、Recall では移動費用を提示しない。[EffectMovementWork.lean](../Riftbound/Invariant/EffectMovementWork.lean)
+
+移動と連動する後続命令は、移動のイベントと効果ごとの失敗時の指定に従う。Charm の支払いと辞退、Shadow Dash の移動後の Might 増加、グループ移動のために選んだ Rune の確定と取り消しをシナリオで照合する。[RadianceF.lean](../RiftboundTest/RadianceF.lean) [UnleashedA.lean](../RiftboundTest/UnleashedA.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

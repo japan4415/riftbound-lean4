@@ -119,6 +119,25 @@ theorem advance_run_program {s : GameState} {p : PlayerId} {src : ObjId} {env : 
   have rule : microStep0 t = some (raw, []) := by simp only [microStep0, stack, raw]
   exact .rule stack rfl rule (microStep_wf0 tWF rule) rfl tReads tracked inserted
 
+private theorem advance_run_program_prefix {s : GameState} {p : PlayerId} {src : ObjId}
+    {env nextEnv : Env} {effect : Effect} {program more : EffectList} {rest : List Frame}
+    {keeps : List Frame → Prop} (wf : s.WF) (reads : MightRead.database s.cards)
+    (pending : s.pending = .run p src env (.cons effect more) :: rest)
+    (starts : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
+      [.run p src nextEnv (program.append more)])
+    (finite : program.ObservedFinite) (base : keeps rest)
+    (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) := by
+  have enter : AdvanceTo s (RunContinuation p src (program.append more) keeps) := by
+    apply advance_run_rule wf reads pending ?_ (fun _ tracked q ne => tracked.insert inserted q ne)
+    dsimp only
+    rw [starts]
+    exact ⟨nextEnv, rest, rfl, base⟩
+  apply enter.then reads
+  intro t tWF tReads reached
+  obtain ⟨_, _, stack, tracked⟩ := reached
+  exact finite.advance_appended tWF tReads stack tracked inserted
+
 /-- A scheduled, finite prefix of the same Run executes before its original suffix. -/
 theorem Effect.ObservedFinite.ofPrograms {effect : Effect}
     (programs : ∀ s p src env more, ∃ program : EffectList, program.ObservedFinite ∧
@@ -126,15 +145,7 @@ theorem Effect.ObservedFinite.ofPrograms {effect : Effect}
     effect.ObservedFinite := by
   intro s p src env more rest keeps wf reads pending base inserted
   obtain ⟨program, finite, starts⟩ := programs s p src (env.withMight s.mightTable) more
-  have enter : AdvanceTo s (RunContinuation p src (program.append more) keeps) := by
-    apply advance_run_rule wf reads pending ?_ (fun _ tracked q ne => tracked.insert inserted q ne)
-    dsimp only
-    rw [starts]
-    exact ⟨_, rest, rfl, base⟩
-  apply enter.then reads
-  intro t tWF tReads reached
-  obtain ⟨env, tail, stack, tracked⟩ := reached
-  exact finite.advance_appended tWF tReads stack tracked inserted
+  exact advance_run_program_prefix wf reads pending starts finite base inserted
 
 /-- Nested sequences run their certified instructions before the remaining invocation. -/
 theorem Effect.ObservedFinite.seq {program : EffectList} (finite : program.ObservedFinite) :
@@ -311,6 +322,20 @@ theorem advance_run_decision {s : GameState} {p : PlayerId} {src : ObjId} {env :
   obtain ⟨t, later, remaining, stop⟩ :=
     advance_observed_nonNeutralDecision mid raw.pending midWF (midCards ▸ reads) route waits
   exact ⟨t, used + later, events, by simpa only [List.append_nil] using path.append remaining, Or.inl stop⟩
+
+/-- A Run transitions to a decision or a finite prefix in its updated environment. -/
+theorem Effect.ObservedFinite.ofProgramOrDecision {effect : Effect}
+    (routes : ∀ s p src env more,
+      let frames := (runEffect s p src env effect more effectAddPolicy).2.1
+      (∃ (nextEnv : Env) (program : EffectList), program.ObservedFinite ∧ frames = [.run p src nextEnv (program.append more)]) ∨
+        (∃ f tail, frames = f :: tail ∧ NonNeutralDecision (f :: tail))) : effect.ObservedFinite := by
+  intro s p src env more rest keeps wf reads pending base inserted
+  rcases routes s p src (env.withMight s.mightTable) more with ⟨_, _, finite, starts⟩ | ⟨_, _, choice, idle⟩
+  · exact advance_run_program_prefix wf reads pending starts finite base inserted
+  · apply advance_run_decision wf reads pending
+    dsimp only
+    rw [choice]
+    exact idle
 
 /-- A runtime instruction either waits for a decision or schedules certified Runs before its suffix. -/
 theorem Effect.ObservedFinite.ofDecisionOrForks {effect : Effect}
@@ -1217,7 +1242,7 @@ theorem Effect.ObservedFinite.eitherChoice (first second : Effect) (rest : Effec
   cases rest <;> rfl
 
 /-- Declining is always offered. If it is the only option, execute it directly. -/
-private theorem Effect.ObservedFinite.eitherWithDecline (options : List Effect) :
+theorem Effect.ObservedFinite.eitherWithDecline (options : List Effect) :
     (Effect.eitherOf (EffectList.ofList (options ++ [.nop]))).ObservedFinite := by
   cases options with
   | nil => exact .eitherOf (.cons Effect.SingleRun.nop.observed .nil)

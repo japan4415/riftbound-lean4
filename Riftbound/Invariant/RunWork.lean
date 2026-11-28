@@ -1,6 +1,7 @@
 module
 
 public import Riftbound.Invariant.KillWork
+public import Riftbound.Invariant.EffectMovementWork
 public import Riftbound.Invariant.RecyclePaymentWork
 public import Riftbound.Invariant.DisclosureWork
 public import Riftbound.Invariant.ObservedCleanupWork
@@ -59,6 +60,15 @@ theorem Effect.ObservedFinite.recordNestedDeathDecision (root : ObjId) (used : L
   Effect.SingleRun.observed (fun s p _ _ _ =>
     ⟨s.addTurnFxOn p unit (.nestedDeathDecision root used choice groupScope), [], rfl⟩)
 
+/-- A linked prefix can be a Move or one of the supported first actions that pays a cost. -/
+def Prim.linkedWorkSupported : Prim → Bool
+  | .move .. => true
+  | cost => cost.linkedCostSupported
+
+private theorem Prim.linkedWorkSupported_cases {pr : Prim} (supported : pr.linkedWorkSupported = true) :
+    (∃ targets dest, pr = .move targets dest) ∨ pr.linkedCostSupported = true := by
+  cases pr <;> simp_all [Prim.linkedWorkSupported]
+
 mutual
 
 /-- Check the effect constructors for which the observed dispatcher has a termination proof. -/
@@ -67,6 +77,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.score ..) | .prim (.win _)
   | .prim (.ready _) | .prim (.exhaust _) | .prim (.buff _) | .prim (.stun _)
   | .prim (.returnToHand _) | .prim (.banish _) | .prim (.topdeck _) | .prim (.bin _) | .prim (.castInline _)
+  | .prim (.move ..) | .prim (.swapPlaces ..) | .prim (.recall ..) | .forceMoveToBattlefield ..
   | .prim (.copyAttachedFrom _) | .prim (.detach _) | .prim (.becomeCopy ..) | .prim (.kill _)
   | .prim (.create ..) | .prim (.createAt ..) | .prim (.createAtPrev ..) | .prim (.cloneToken _)
   | .prim (.playUnitToken _) | .prim (.playReadyUnitToken _) | .prim (.playUnitTokenAt ..)
@@ -95,8 +106,9 @@ def Effect.observedWorkSupported : Effect → Bool
   | .ifThen _ yes no => yes.observedWorkSupported && no.observedWorkSupported
   | .lookAtTop _ body | .revealHand _ body | .revealDeckTops _ body => body.observedWorkSupported
   | .repeatN _ body | .bind _ _ body | .forEach _ body | .eachPlayer _ body => body.observedWorkSupported
-  | .doThen (.prim cost) body => cost.linkedCostSupported && body.observedWorkSupported
-  | .payThen _ body _ | .paySelected _ body _ | .killThenForController _ body | .killThenIfKilled _ body =>
+  | .doThen (.prim cost) body => cost.linkedWorkSupported && body.observedWorkSupported
+  | .payThen _ body _ | .paySelected _ body _ | .killThenForController _ body | .killThenIfKilled _ body
+  | .moveChoosing _ _ _ body _ | .moveAfterFee _ body | .fundMoveFee _ body _ _ =>
     body.observedWorkSupported
   | .prim primitive => (Effect.prim primitive).isTriggerAdd
   | _ => false
@@ -147,6 +159,9 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case detach selector => exact Effect.ObservedFinite.detach selector
     case becomeCopy targets source => exact Effect.ObservedFinite.becomeCopy targets source
     case kill targets => exact Effect.ObservedFinite.kill targets
+    case move targets destination => exact Effect.ObservedFinite.move targets destination
+    case swapPlaces first other => exact Effect.ObservedFinite.swapPlaces first other
+    case «recall» targets exhausted => exact Effect.ObservedFinite.recall targets exhausted
     case create name count place ready => exact Effect.ObservedFinite.create name count place ready
     case createAt name count dest ready => exact Effect.ObservedFinite.createAt name count dest ready
     case createAtPrev name count ready => exact Effect.ObservedFinite.createAtPrev name count ready
@@ -200,8 +215,11 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case doThen first body =>
     cases first <;> try (simp [Effect.observedWorkSupported] at supported; done)
     case prim cost =>
-      obtain ⟨checked, bodySupported⟩ := Bool.and_eq_true_iff.mp supported
-      exact .linkedCost cost checked (body.observedFinite_of_supported bodySupported)
+      obtain ⟨headSupported, bodySupported⟩ := Bool.and_eq_true_iff.mp supported
+      have finite := body.observedFinite_of_supported bodySupported
+      rcases Prim.linkedWorkSupported_cases headSupported with ⟨targets, dest, rfl⟩ | costSupported
+      · exact .moveThen targets dest finite
+      · exact .linkedCost cost costSupported finite
   case payThen cost body gearPower => exact .payThen cost gearPower (body.observedFinite_of_supported supported)
   case paySelected cost body gearPower => exact .paySelected cost gearPower (body.observedFinite_of_supported supported)
   case may body => exact .may body
@@ -233,6 +251,11 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case recordTrashRecycle side count upTo picked => exact .recordTrashRecycle side count upTo picked
   case completeActivation source index baseEnergy targets filters =>
     exact .completeActivation source index baseEnergy targets filters
+  case moveChoosing slot allowBase filters body afterNegated =>
+    exact .moveChoosing slot allowBase filters afterNegated (body.observedFinite_of_supported supported)
+  case forceMoveToBattlefield player destination => exact .forceMoveToBattlefield player destination
+  case moveAfterFee move body => exact .moveAfterFee move (body.observedFinite_of_supported supported)
+  case fundMoveFee move body adds commit => exact .fundMoveFee move adds commit (body.observedFinite_of_supported supported)
   case killThenAtEnd targets index => exact .killThenAtEnd targets index
   case killThenForController slot body => exact .killThenForController slot (body.observedFinite_of_supported supported)
   case killThenIfKilled slot body => exact .killThenIfKilled slot (body.observedFinite_of_supported supported)
