@@ -1472,17 +1472,20 @@ theorem ReplayPosition.occurrencesAfter_eq (current : ReplayPosition) (history :
         (fun (next, prior) => ReplayOccurrence.capture next.state prior.state next.events next.disclosures) :=
   ReplayPosition.answerHistory_eq ..
 
+private def positionObservationHistory (next : ReplayPosition) (history : List ReplayPosition)
+    (index : Nat) : ReplayObservationHistory :=
+  let ifAvailable {α : Type} (read : Nat → List α) (after : Nat) :=
+    if after < index then some (read after) else none
+  { publicEventsAfter := ifAvailable (next.publicEventsAfter history index),
+    disclosuresAfter := ifAvailable fun after =>
+      (((next :: history).take (index - after)).reverse.flatMap (·.disclosures)),
+    occurrencesAfter := ifAvailable (next.occurrencesAfter history index) }
+
 /-- Check the new checkpoint with access to the preceding chronological recording when requested. -/
 private def checkPositionObservations (pending : List ReplayObservation) (index : Nat)
     (next : ReplayPosition) (history : List ReplayPosition) : Except String (List ReplayObservation) :=
-  let ifAvailable {α : Type} (read : Nat → List α) (after : Nat) :=
-    if after < index then some (read after) else none
   ReplayObservation.checkAt pending index next.state next.events next.disclosures
-    (history.head?.map ReplayPosition.state) {
-      publicEventsAfter := ifAvailable (next.publicEventsAfter history index),
-      disclosuresAfter := ifAvailable fun after =>
-        (((next :: history).take (index - after)).reverse.flatMap (·.disclosures)),
-      occurrencesAfter := ifAvailable (next.occurrencesAfter history index) }
+    (history.head?.map ReplayPosition.state) (positionObservationHistory next history index)
 
 /-- One draw from a position in the deck at the rewind target. -/
 private structure DrawSlot extends ObservedDraw where
@@ -2025,6 +2028,8 @@ structure ReplayInspectionFailure where
   kind : ReplayInspectionFailureKind
   /-- The diagnostic also used by strict inspection. -/
   message : String
+  /-- The zero-based input observation row for observation failures. -/
+  observation? : Option Nat := none
 deriving ToJson
 
 /-- The alternatives to compare at the first missing answer. -/
@@ -2228,13 +2233,16 @@ private def ReplayObservationProgress.pendingRows? (progress : ReplayObservation
   if progress.sourceRows.isEmpty then none else some (progress.sourceRows.map Prod.snd)
 
 private def inspectAnswer (input : GameInputs) (history : List ReplayPosition)
-    (pending : List ReplayObservation) (index fuel : Nat) (answer : ReplayAnswer) :
+    (observations : ReplayObservationProgress) (index fuel : Nat) (answer : ReplayAnswer) :
     Except ReplayInspectionFailure (ReplayPosition × List ReplayObservation) := do
   let (_, next, _) ← (input.advance history answer index fuel
-    (ReplayObservation.wantsDisclosures pending index)).mapError
-      (ReplayInspectionFailure.mk index .answer)
-  let remaining ← (checkPositionObservations pending index next history).mapError
-    (ReplayInspectionFailure.mk index .observation)
+    (ReplayObservation.wantsDisclosures observations.pending index)).mapError
+      (fun message => ⟨index, .answer, message, none⟩)
+  let earlier := history.head?.map ReplayPosition.state
+  let remaining ← (ReplayObservation.checkAtDetailed observations.pending index next.state next.events
+    next.disclosures earlier (positionObservationHistory next history index)).mapError (fun failure =>
+      let row := observations.sourceRows.find? (fun (original, _) => original == failure.observation)
+      ⟨index, .observation, failure.message, row.map Prod.snd⟩)
   return (next, remaining)
 
 private def compareCandidate (input : GameInputs) (history : List ReplayPosition)
@@ -2247,7 +2255,7 @@ private def compareCandidate (input : GameInputs) (history : List ReplayPosition
   let mut failure := none
   for answer in candidate :: tail do
     let index := current + 1
-    match inspectAnswer input history observations.pending index fuel answer with
+    match inspectAnswer input history observations index fuel answer with
     | .error error =>
       failure := some error
       break
@@ -2333,7 +2341,7 @@ where
       let proceed (candidate : ReplayAnswer) (fromGap : Bool) :=
         let current := if fromGap then
           { progress with choices := ⟨index, candidate⟩ :: progress.choices } else progress
-        match inspectAnswer input current.history current.observations.pending index fuel candidate with
+        match inspectAnswer input current.history current.observations index fuel candidate with
         | .error error => [finish current (failure := some error)]
         | .ok (next, waiting) =>
           let inexact := if next.answerExact then current.inexact else
@@ -2366,7 +2374,7 @@ private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfi
       missing := some description
       break
     let index := checkpoint + 1
-    match inspectAnswer input history observations.pending index fuel answer with
+    match inspectAnswer input history observations index fuel answer with
     | .error reason =>
       unless captureFailure do throw reason.message
       failure := some reason

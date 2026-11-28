@@ -730,15 +730,76 @@ private def checkEligibleObservation (checkpoint : Nat) (check : ReplayObservati
         .error s!"{errorPrefix}: no match in checkpoints {observation.checkpoint} through {last}: {reason}"
       else .error s!"{errorPrefix}: {reason}"
 
+private def checkAtUsing {Error : Type} (schedule : List ReplayObservation) (checkpoint : Nat)
+    (check : ReplayObservation → Except Error (Option ReplayObservation)) :
+    Except Error (List ReplayObservation) :=
+  let (eligible, later) := schedule.span (fun observation => observation.checkpoint <= checkpoint)
+  (eligible.filterMapM check).map (· ++ later)
+
 /-- Validate the observations at this position and advance an ordered observation schedule. -/
 def ReplayObservation.checkAt (schedule : List ReplayObservation) (checkpoint : Nat)
     (s : GameState) (events : List Event := []) (disclosures : List CardDisclosure := [])
     (before : Option GameState := none) (history : ReplayObservationHistory := {}) :
     Except String (List ReplayObservation) :=
-  let (eligible, later) := schedule.span (fun observation => observation.checkpoint <= checkpoint)
+  checkAtUsing schedule checkpoint (checkEligibleObservation checkpoint
+    (fun observation => observation.checkFacts s events disclosures before history))
+
+/-- An observation that stopped the checkpoint, used to locate its input row. -/
+structure ReplayObservationFailure where
+  /-- The original observation being checked. -/
+  observation : ReplayObservation
+  /-- The diagnostic shown by an ordinary observation check. -/
+  message : String
+
+/-- Use the same scheduled checks and keep the original row on error. -/
+def ReplayObservation.checkAtDetailed (schedule : List ReplayObservation) (checkpoint : Nat)
+    (s : GameState) (events : List Event := []) (disclosures : List CardDisclosure := [])
+    (before : Option GameState := none) (history : ReplayObservationHistory := {}) :
+    Except ReplayObservationFailure (List ReplayObservation) :=
   let check := checkEligibleObservation checkpoint
     (fun observation => observation.checkFacts s events disclosures before history)
-  (eligible.filterMapM check).map (· ++ later)
+  checkAtUsing schedule checkpoint (fun row => (check row).mapError (⟨row, ·⟩))
+
+private theorem filterMapM_erase_observation_error (eligible : List ReplayObservation)
+    (check : ReplayObservation → Except String (Option ReplayObservation)) :
+    (eligible.filterMapM (fun row => (check row).mapError (fun msg : String =>
+      ReplayObservationFailure.mk row msg))).mapError (·.message) = eligible.filterMapM check := by
+  induction eligible with
+  | nil => rfl
+  | cons row rest ih =>
+    rw [List.filterMapM_cons, List.filterMapM_cons]
+    cases result : check row with
+    | error message => rfl
+    | ok kept =>
+      cases kept with
+      | none => exact ih
+      | some observation =>
+        let detailed := rest.filterMapM
+          (fun candidate => (check candidate).mapError (ReplayObservationFailure.mk candidate))
+        change (detailed.map (observation :: ·)).mapError (·.message) =
+          (rest.filterMapM check).map (observation :: ·)
+        have erased : detailed.mapError (·.message) = rest.filterMapM check := ih
+        rw [← erased]
+        cases detailed <;> rfl
+
+/-- Dropping the source row leaves the same success, pending schedule, or diagnostic. -/
+theorem ReplayObservation.checkAtDetailed_erase (schedule : List ReplayObservation) (checkpoint : Nat)
+    (s : GameState) (events : List Event) (disclosures : List CardDisclosure) (before : Option GameState)
+    (history : ReplayObservationHistory) :
+    (ReplayObservation.checkAtDetailed schedule checkpoint s events disclosures before history).mapError (·.message) =
+      ReplayObservation.checkAt schedule checkpoint s events disclosures before history := by
+  let check := checkEligibleObservation checkpoint fun row => row.checkFacts s events disclosures before history
+  let due (row : ReplayObservation) := decide (row.checkpoint <= checkpoint)
+  let report (row : ReplayObservation) := (check row).mapError (ReplayObservationFailure.mk row)
+  change (checkAtUsing schedule checkpoint report).mapError _ = checkAtUsing schedule checkpoint check
+  unfold checkAtUsing
+  cases schedule.span due with
+  | mk eligible later =>
+    have erased := filterMapM_erase_observation_error eligible check
+    change (eligible.filterMapM report).mapError _ = _ at erased
+    change ((eligible.filterMapM report).map _).mapError _ = (eligible.filterMapM check).map _
+    rw [← erased]
+    cases eligible.filterMapM report <;> rfl
 
 private theorem checkEligible_keeps_original {index : Nat}
     {check : ReplayObservation → Except String PUnit} {source pending : ReplayObservation}

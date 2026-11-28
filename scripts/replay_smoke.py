@@ -999,10 +999,12 @@ def check_missing_answer_comparison(folder: Path, command: Callable[..., str], a
                        "matchedObservations": [ongoing_match, reveal_match], "pendingObservationRows": [3]}
     [rejected] = [item for item in alternatives if item["answer"] == no]
     assert rejected["failure"]["kind"] == "answer" and rejected["failure"]["answer"] == revealed
+    assert "observation" not in rejected["failure"]
     assert rejected["matchedObservations"] == [ongoing_match] and rejected["pendingObservationRows"] == [0, 3]
     concessions = [item for item in alternatives if
                    item["answer"]["observed"]["action"]["kind"] == "concede"]
-    assert concessions and all(item["failure"]["kind"] == "observation" for item in concessions)
+    assert concessions and all(item["failure"]["kind"] == "observation" and item["failure"]["observation"] == 2
+                               for item in concessions)
     assert all("matchedObservations" not in item and item["pendingObservationRows"] == [0, 2, 3]
                for item in concessions)
     candidates = folder / "choice-candidates.json"
@@ -1037,6 +1039,7 @@ def check_missing_answer_comparison(folder: Path, command: Callable[..., str], a
     assert result["supplied"] and result["answer"] == result["through"] == 1
     rejected, matched = result["candidates"]
     assert rejected["failure"]["kind"] == "observation" and rejected["checkpoint"] == 0
+    assert rejected["failure"]["observation"] == 0
     assert rejected["pendingObservationRows"] == [0] and "matchedObservations" not in rejected
     assert matched == {"answer": shuffle, "checkpoint": 1, "checkedObservations": 1,
                        "pendingObservations": 0, "matchedObservations": [{"observation": 0, "matchedAt": 1}]}
@@ -1098,7 +1101,8 @@ def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dic
     assert "pendingObservationRows" not in matched
     rejected = [branch for branch in compared["branches"] if "failure" in branch]
     assert all(branch["checkpoint"] == 3 and branch["failure"]["answer"] == 4 and
-               branch["failure"]["kind"] == "observation" for branch in rejected)
+               branch["failure"]["kind"] == "observation" and branch["failure"]["observation"] == 1
+               for branch in rejected)
     assert all(branch["matchedObservations"] == [mid_match] and branch["pendingObservationRows"] == [0, 1]
                for branch in rejected)
     waiting = compare(source, rows[:1])["branches"]
@@ -1746,6 +1750,8 @@ def check_duel_observations(folder: Path, command: Callable[..., str], saved: di
         initial_match, earlier_match, score_match, {**score_match, "observation": 3}]
     observed[0]["through"] = index - 1
     inspect_game(folder, command, ranged, 1, error=f"no match in checkpoints {index - 2} through {index - 1}")
+    expired = inspect_game(folder, command, ranged, 1, explain=True)["failure"]
+    assert expired["answer"] == index - 1 and expired["observation"] == 0
     observed[0]["through"] = index - 3
     inspect_game(folder, command, ranged, 1, error="observation window ends before it starts")
 
@@ -1760,6 +1766,7 @@ def check_duel_observations(folder: Path, command: Callable[..., str], saved: di
     failed = inspect_game(folder, command, inputs, 1, explain=True)
     diagnosis = failed.pop("failure")
     assert diagnosis["answer"] == index and diagnosis["kind"] == "observation"
+    assert diagnosis["observation"] == 0
     assert mismatch.removeprefix("game 1: ") in diagnosis["message"]
     assert failed == expected
     for game_input in (recorded["input"]["games"][0], recorded["games"][0]["input"]):
