@@ -2,7 +2,8 @@ import unittest
 from copy import deepcopy
 
 from audit_atlas_replay import (
-    audit, extract_mulligan_answers, extract_observations, extract_paid_spells, extract_paid_units, extract_shuffle_candidates,
+    audit, extract_hides, extract_mulligan_answers, extract_observations, extract_paid_spells, extract_paid_units,
+    extract_shuffle_candidates,
 )
 
 
@@ -543,6 +544,61 @@ class AtlasReplayAuditTest(unittest.TestCase):
                     extract_paid_spells(replay, alignment)
                 finally:
                     row[field] = original
+
+    def test_source_hide_and_replacement_preserve_one_payment_and_one_token(self):
+        tide = {"id": "tide", "cardCode": "OGN-199", "hidden": False}
+        guard = {"id": "guard", "cardCode": "RAD-103", "hidden": False}
+        down_tide, down_guard = {**tide, "hidden": True}, {**guard, "hidden": True}
+        rune = {"id": "rune", "cardCode": "OGN-166", "exhausted": True}
+        gold = {"id": "gold", "name": "Gold", "type": "Gear", "source": "token", "exhausted": True}
+        start = {"hand": [tide, guard], "runeArea": [rune], "runeDeck": [], "base": [],
+                 "floatingEnergy": 0, "floatingPower": 0}
+        paid = {**start, "runeArea": [], "runeDeck": [rune]}
+        marked = {**paid, "hand": [down_tide, guard]}
+        placed = {**paid, "hand": [guard], "battlefieldA": [down_tide]}
+        token = {**placed, "base": [gold]}
+        returned = {**token, "hand": [tide, guard], "battlefieldA": []}
+        corrected = {**returned, "hand": [tide], "battlefieldA": [down_guard]}
+        boards = (start, paid, marked, placed, token, returned, {**returned, "hand": [tide, down_guard]}, corrected)
+        actions = ("earlier", "rune_batch", "set_card_hidden", "move_card", "create_token", "move_card",
+                   "set_card_hidden", "move_card")
+        field = "Bandle Scouts' Academy"
+        move_log = f"Player put a hidden card to {field}."
+        logs = [(1, "resource", "Player recycled 1 Chaos rune."), (3, "board", move_log),
+                (4, "board", "Player played Gold token to base."), (5, "board", "Player moved a hidden card to hand."),
+                (7, "board", move_log)]
+        frames = [{"actionType": action, **({"actorPlayerId": "actor"} if action != "set_card_hidden" else {}),
+                   "state": {"phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 7,
+                             "players": [{"seat": 0, "id": "actor", "selectedBattlefield": field, "board": board}],
+                             "chainEntries": [], "log": [{"id": str(frame), "text": text, "authorPlayerId": "actor",
+                                                          "actionKind": kind} for frame, kind, text in logs if frame <= index]}}
+                  for index, (action, board) in enumerate(zip(actions, boards, strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        alignment = {"seats": [{"source": 0, "target": 1}], "plays": [{
+            "paymentFrame": 1, "placementFrame": 3, "top": "last",
+        }]}
+        [first] = extract_hides(replay, alignment)
+        self.assertEqual(first["answers"][1]["inferredHide"]["hide"]["card"], {"code": "OGN-199"})
+        alignment["plays"][0]["correctionFrame"] = 7
+        [result] = extract_hides(replay, alignment)
+        pay, hide = result["answers"]
+        self.assertEqual(pay["inferredCardPick"]["choice"], {
+            "seat": {"n": 1}, "kind": "runeRecycle", "card": {"code": "OGN-166"}, "exhausted": True,
+        })
+        self.assertEqual(hide["inferredHide"]["hide"], {
+            "seat": {"n": 1}, "card": {"code": "RAD-103"}, "owner": {"n": 1}, "field": {"code": "RAD-157"},
+            "payment": {"energy": 0, "power": ["chaos"]},
+        })
+        self.assertEqual(result["settledFrame"], 7)
+        self.assertEqual(result["facts"][-2]["hiddenAt"]["count"], 1)
+        self.assertEqual(result["facts"][-1]["zoneContains"]["cards"], [{"code": "SFD-T03"}])
+        corrected["runeDeck"] = []
+        with self.assertRaisesRegex(ValueError, "another zone changes"):
+            extract_hides(replay, alignment)
+        corrected["runeDeck"] = [rune]
+        returned["hand"] = [guard]
+        with self.assertRaisesRegex(ValueError, "original facedown card must return"):
+            extract_hides(replay, alignment)
 
 
 if __name__ == "__main__":

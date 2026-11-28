@@ -206,6 +206,8 @@ Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers
 
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からは席を対応付けた各Baseの表向きの対象を読み取れる。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
 
+Runeを1枚Recycleして手札からカードを伏せた記録には、`--hide-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 76, "placementFrame": 78, "top": "last"}` のような行を入れた `plays` を指定する。支払い、手札で伏せる操作、Battlefieldへの移動が連続している必要がある。直後に手札へ戻して別のカードを同じBattlefieldへ伏せ直し、追加の支払いが記録されていない場合は、伏せ直したフレームを `correctionFrame` に指定できる。出力は1回の支払いと、最終的に伏せたカードを使う推定。`facts` でRune Deckの順序、Battlefieldの伏せ札の枚数、訂正の前にBaseへ出て残ったトークンを照合できる。効果を解決するためのPassなどは別に入力する。
+
 
 
 

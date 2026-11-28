@@ -202,6 +202,20 @@ structure ReplayCardReference where
   exhausted? : Option Bool := none
 deriving DecidableEq, Repr, ToJson, FromJson
 
+/-- A card hidden from hand at a Battlefield named by its owner and printed code. -/
+structure ReplayHide where
+  /-- The seat declaring Hide. -/
+  seat : PlayerId
+  /-- The card being hidden. -/
+  card : CardId
+  /-- Owner of the destination Battlefield. -/
+  owner : PlayerId
+  /-- The printed code of that Battlefield. -/
+  field : CardId
+  /-- The declared resource payment, when recorded. -/
+  payment? : Option RunePool.Payment := none
+deriving DecidableEq, Repr, ToJson, FromJson
+
 /-- The response to a play's separately declared discard cost. -/
 inductive ReplayPlayDiscard where
   /-- The play did not declare a discard. -/
@@ -354,6 +368,8 @@ inductive ReplayAnswer where
   | observedCardPlay (play : ReplayCardPlay)
   /-- The declaration of a card play was reconstructed from incomplete observations. -/
   | inferredCardPlay (play : ReplayCardPlay) (evidence : String)
+  /-- A Hide activation on a source that did not record the engine's ability index. -/
+  | inferredHide (hide : ReplayHide) (evidence : String)
   /-- The source, ability, and the activation's declared object targets were observed. -/
   | observedAbilityUse (activation : ReplayAbilityUse)
   /-- The activation was reconstructed from incomplete observations. -/
@@ -403,6 +419,8 @@ def ReplayAnswer.resolve (answer : ReplayAnswer) (index : Nat) : Except String A
     throw s!"answer {index}: a group move by card code needs the current game state"
   | .observedCardPlay _ | .inferredCardPlay _ _ =>
     throw s!"answer {index}: a play by card code needs the current game state"
+  | .inferredHide _ _ =>
+    throw s!"answer {index}: hiding a card by code needs the current game state"
   | .observedAbilityUse _ | .inferredAbilityUse _ _ =>
     throw s!"answer {index}: an ability by card code needs the current game state"
   | .observedTriggerUse _ | .inferredTriggerUse _ _ =>
@@ -544,6 +562,24 @@ private def ReplayCardReference.matchesOrdered (s : GameState)
     (recorded : List ReplayCardReference) (actual : List ObjId) : Bool :=
   recorded.length == actual.length &&
     (recorded.zip actual).all (fun (reference, id) => reference.matches s id)
+
+private def ReplayHide.resolve (hide : ReplayHide) (s : GameState) : Except String Action := do
+  let source : ReplayCardReference := {
+    card := hide.card, location? := some (.zone (.player hide.seat .hand)) }
+  let action := (legalFrameActions s).find? fun action =>
+    action.actor == .player hide.seat && match action.kind with
+    | .activate id index payment [field] [] none none none =>
+      source.matches s id &&
+        replayMoveDestination s (.battlefield field) == some (.battlefield hide.owner hide.field) &&
+        hide.payment?.all (· == payment.base) &&
+        (s.activationAt id index).any (fun (_, ability) => match ability with
+          | .activated costs _ body _ => costs.contains .fromHand &&
+              (body == CardDef.hideEffect || body == CardDef.hideEnergyEffect)
+          | _ => false)
+    | _ => false
+  let some chosen := action
+    | throw s!"seat {hide.seat.n} has no legal Hide of {hide.card.code} at {hide.field.code}"
+  return chosen
 
 private def ReplayPlayDiscard.ofObject? (s : GameState) : Option ObjId → Option ReplayPlayDiscard
   | .none => some .none
@@ -879,6 +915,9 @@ def ReplayAnswer.resolveAt (answer : ReplayAnswer) (s : GameState) (index : Nat)
   | .inferredCardPlay play evidence =>
     checkInference index evidence
     return ((← resolvePlay play).1, false)
+  | .inferredHide hide evidence =>
+    checkInference index evidence
+    return (← (hide.resolve s).mapError (fun error => s!"answer {index}: {error}"), false)
   | .observedAbilityUse activation => resolveAbility activation
   | .inferredAbilityUse activation evidence =>
     checkInference index evidence
@@ -2244,7 +2283,7 @@ structure ReplayInspection where
 private def ReplayAnswer.inferenceEvidence : ReplayAnswer → Option String
   | .inferred _ text | .inferredChance _ text | .inferredCardPick _ text | .inferredStandardMove _ text
   | .inferredGroupMove _ text | .inferredCardPlay _ text | .inferredAbilityUse _ text
-  | .inferredTriggerUse _ text => some text
+  | .inferredTriggerUse _ text | .inferredHide _ text => some text
   | _ => none
 
 /-- Attribute prefix uncertainty inherited from fully replayed games to those games. -/

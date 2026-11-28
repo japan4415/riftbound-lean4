@@ -751,6 +751,12 @@ def payment_sequence(graph: ReplayGraph, frames: list, seats: dict[int, int], pa
             or any((frame.get("actionType"), frame.get("actorPlayerId")) != (funding, actor) for frame in pay_frames)):
         raise ValueError(f"the selected frames must record one actor's payment and {description}")
     states = [frame_state(graph, frames, index) for index in range(payment - 1, play + 1)]
+    boards, target = actor_main_boards(graph, states, actor, seats, description)
+    return actor, states, boards, target
+
+
+def actor_main_boards(graph: ReplayGraph, states: list[dict], actor: str, seats: dict[int, int],
+                      description: str) -> tuple[list[dict], int]:
     turn = states[0].get("turnNumber")
     if not natural(turn) or any((s.get("phase"), s.get("activeTurnStep"), s.get("activeTurnPlayerId"), s.get("turnNumber"))
                                 != ("in_game", "main", actor, turn) for s in states):
@@ -762,17 +768,18 @@ def payment_sequence(graph: ReplayGraph, frames: list, seats: dict[int, int], pa
         raise ValueError(f"the actor must map to the same seat across the {description}")
     source = next(seat for seat in seats if seats[seat] == target)
     boards = [graph.object(known[source].get("board")) or {} for known in players]
-    return actor, states, boards, target
+    return boards, target
 
 
-def rune_log_entry(graph: ReplayGraph, actor: str, before: dict, paid: dict, label: str) -> str:
+def actor_log_entry(graph: ReplayGraph, actor: str, before: dict, after: dict, label: str,
+                    kind: str = "resource") -> str:
     previous = {entry.get("id") for row in graph.array(before.get("log")) or []
                 if (entry := graph.object(row)) and isinstance(entry.get("id"), str)}
-    records = [entry.get("text") for row in graph.array(paid.get("log")) or []
+    records = [entry.get("text") for row in graph.array(after.get("log")) or []
                if (entry := graph.object(row)) and isinstance(entry.get("id"), str) and entry["id"] not in previous
-               and entry.get("authorPlayerId") == actor and entry.get("actionKind") == "resource"]
+               and entry.get("authorPlayerId") == actor and entry.get("actionKind") == kind]
     if len(records) != 1 or not isinstance(records[0], str):
-        raise ValueError(f"{label}: the Rune payment needs one new resource log entry by the actor")
+        raise ValueError(f"{label}: expected one new {kind} log entry from the actor")
     return records[0]
 
 
@@ -867,7 +874,7 @@ def separate_rune_payments(graph: ReplayGraph, actor: str, states: list[dict], b
     check_payment_zones(graph, boards[-2:], label, ("runeArea", "runeDeck"))
     for index, (before, after) in enumerate(zip(boards[:-2], boards[1:-1], strict=True)):
         step_label = f"RiftAtlas frame {start + index}"
-        log = rune_log_entry(graph, actor, states[index], states[index + 1], step_label)
+        log = actor_log_entry(graph, actor, states[index], states[index + 1], step_label)
         match = re.fullmatch(r".+ (exhausted|recycled) ([1-9]\d*) (Fury|Calm|Mind|Body|Chaos|Order) runes?\.", log)
         if not match:
             raise ValueError(f"{step_label}: a separate Rune operation must log Exhaust or Recycle and its domain")
@@ -886,6 +893,15 @@ def separate_rune_payments(graph: ReplayGraph, actor: str, states: list[dict], b
     return answers, [{kind: value} for kind, value in facts.items()], energy, domains
 
 
+def token_code(catalog: ObservationCardCatalog, card: dict) -> str | None:
+    name, kind = card.get("name"), card.get("type")
+    if card.get("source") == "token" and isinstance(name, str) and isinstance(kind, str):
+        matches = catalog.names.get((name.replace("’", "'").casefold(), kind.casefold()), set())
+        if len(matches) == 1:
+            return next(iter(matches))
+    return None
+
+
 def base_target_reference(graph: ReplayGraph, state: dict, seats: dict[int, int], identity: str,
                           catalog: ObservationCardCatalog, label: str) -> dict:
     found = [(seat, card) for source, row in seat_players(graph, state).items() if (seat := seats.get(source)) is not None
@@ -893,11 +909,7 @@ def base_target_reference(graph: ReplayGraph, state: dict, seats: dict[int, int]
     if len(found) != 1:
         raise ValueError(f"{label}: a target arrow must identify one card at a mapped Base")
     [(seat, card)] = found
-    code = catalog.identify(card)
-    if code is None and card.get("source") == "token" and isinstance(card.get("name"), str) and isinstance(card.get("type"), str):
-        matches = catalog.names.get((card["name"].replace("’", "'").casefold(), card["type"].casefold()), set())
-        if len(matches) == 1:
-            [code] = matches
+    code = catalog.identify(card) or token_code(catalog, card)
     exhausted = card.get("exhausted")
     if code is None or card.get("hidden", False) or type(exhausted) is not bool:
         raise ValueError(f"{label}: a target arrow needs an identified visible Base occupant")
@@ -989,7 +1001,7 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
             answers, facts, energy, domains = separate_rune_payments(graph, actor, states, boards, payment,
                                                                     row["top"], catalog, seat, label)
         else:
-            energy, domains = logged_rune_payment(rune_log_entry(graph, actor, states[0], states[1], label), label)
+            energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label)
             answers, facts = spell_rune_payment(graph, boards, row["top"], catalog, energy, domains, seat, label)
         targets = (recorded_spell_targets(graph, frames, actor, seats, declaration, row["targetFrames"], entry, catalog, label)
                    if arrow_targets else row["targets"])
@@ -1002,6 +1014,158 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         }, "evidence": f"Spell placed on the Chain in {label}; {provenance}"}})
         facts.append({"chainOrder": {"items": [{"spell": {"controller": seat, "card": {"code": code}}}]}})
         report.append({"paymentFrame": payment, "declarationFrame": declaration, "source": label,
+                       "answers": answers, "facts": facts})
+    return report
+
+
+ATLAS_BATTLEFIELD_ZONES = ("battlefieldA", "battlefieldB", "battlefieldC")
+
+
+def hide_placement(graph: ReplayGraph, boards: list[dict], label: str) -> tuple[str, str, dict]:
+    before, marked, placed = boards
+    hand, facedown, remaining = [source_zone(graph, board, "hand", label) for board in boards]
+    changed = [identity for identity, card in facedown.items() if hand.get(identity) != card]
+    if len(changed) != 1 or hand.keys() != facedown.keys():
+        raise ValueError(f"{label}: expected one card to be marked face down in hand")
+    [identity] = changed
+    card = facedown[identity]
+    if hand[identity].get("hidden", False) or card != {**hand[identity], "hidden": True} or card.get("isPlaceholder", False):
+        raise ValueError(f"{label}: the marked card must retain its identified face")
+    if remaining != {key: value for key, value in facedown.items() if key != identity}:
+        raise ValueError(f"{label}: the marked card must be the only card leaving hand")
+    destinations = []
+    for zone in ATLAS_BATTLEFIELD_ZONES:
+        old, middle, new = [source_zone(graph, board, zone, label) for board in boards]
+        if old != middle:
+            raise ValueError(f"{label}: the Hide must leave all other Battlefield occupants unchanged")
+        if identity not in old and new == {**old, identity: card}:
+            destinations.append(zone)
+        elif new != old or identity in old:
+            raise ValueError(f"{label}: the Hide must leave all other Battlefield occupants unchanged")
+    if len(destinations) != 1:
+        raise ValueError(f"{label}: the marked card needs one Battlefield destination")
+    [zone] = destinations
+    return zone, identity, card
+
+
+def hidden_battlefield(graph: ReplayGraph, state: dict, seats: dict[int, int], log: str,
+                       catalog: ObservationCardCatalog, label: str) -> tuple[int, str]:
+    match = re.fullmatch(r".+ put a hidden card to (.+)\.", log)
+    if not match:
+        raise ValueError(f"{label}: the movement log must name the Battlefield")
+    name = match[1]
+    fields = [seats[source] for source, row in seat_players(graph, state).items()
+              if source in seats and graph.resolve(row.get("selectedBattlefield")) == name]
+    codes = catalog.names.get((name.replace("’", "'").casefold(), "battlefield"), set())
+    if len(fields) != 1 or len(codes) != 1:
+        raise ValueError(f"{label}: the named Battlefield needs one known owner and one catalog code")
+    return fields[0], next(iter(codes))
+
+
+def hide_correction(graph: ReplayGraph, boards: list[dict], zone: str, identity: str, original: dict,
+                    catalog: ObservationCardCatalog, seat: dict, label: str) -> tuple[dict, list[dict]]:
+    first, *token_frames, returned, marked, placed = boards
+    before_return = token_frames[-1] if token_frames else first
+    facts = []
+    if token_frames:
+        check_payment_zones(graph, [first, before_return], label, ("hand", *ATLAS_BATTLEFIELD_ZONES))
+        prior, later = (source_zone(graph, board, "base", label) for board in (first, before_return))
+        added = [card for key, card in later.items() if key not in prior]
+        if len(added) != 1 or prior != {key: later.get(key) for key in prior} or (code := token_code(catalog, added[0])) is None:
+            raise ValueError(f"{label}: the intermediate token frame must add one identified Base token")
+        facts.append({"zoneContains": {"zone": {"player": {"p": seat, "k": "base"}}, "cards": [{"code": code}]}})
+    check_payment_zones(graph, [before_return, returned, marked, placed], label,
+                        ("base", *(other for other in ATLAS_BATTLEFIELD_ZONES if other != zone)))
+    prior_hand = source_zone(graph, before_return, "hand", label)
+    returned_hand = source_zone(graph, returned, "hand", label)
+    restored = returned_hand.pop(identity, None)
+    if (restored is None or restored.get("hidden", False) is not False
+            or {**restored, "hidden": True} != original or returned_hand != prior_hand):
+        raise ValueError(f"{label}: the original facedown card must return to hand")
+    prior_field = source_zone(graph, before_return, zone, label)
+    if source_zone(graph, returned, zone, label) != {key: value for key, value in prior_field.items() if key != identity}:
+        raise ValueError(f"{label}: returning the original card must leave other Battlefield occupants unchanged")
+    destination, replacement, card = hide_placement(graph, [returned, marked, placed], label)
+    if destination != zone or replacement == identity:
+        raise ValueError(f"{label}: the correction must replace the original card at the same Battlefield")
+    return card, facts
+
+
+def extract_hides(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats, catalog = source_seats(anchors), observation_card_catalog()
+    plays = anchors.get("plays")
+    if not isinstance(plays, list) or not plays:
+        raise ValueError("the alignment needs at least one Hide placement")
+    used, report = set(), []
+    for row in plays:
+        if not isinstance(row, dict):
+            raise ValueError("Hide alignments must be JSON objects")
+        pay, place, top = row.get("paymentFrame"), row.get("placementFrame"), row.get("top")
+        end = row.get("correctionFrame", place)
+        if (not all(natural(index) for index in (pay, place, end)) or not 0 < pay < place <= end < len(frames)
+                or place != pay + 2 or end - place not in (0, 3, 4) or top not in ("first", "last")):
+            raise ValueError("a Hide needs a Rune payment, marking and placement, and optionally an immediate correction")
+        if pay in used:
+            raise ValueError("a Hide payment frame was aligned more than once")
+        used.add(pay)
+        indices = list(range(pay, end + 1))
+        actions = [graph.object(frames[index]) or {} for index in indices]
+        actor = actions[0].get("actorPlayerId")
+        expected = ["rune_batch", "set_card_hidden", "move_card"]
+        if end != place:
+            expected += (["create_token"] if end == place + 4 else []) + ["move_card", "set_card_hidden", "move_card"]
+        if (not isinstance(actor, str) or any(frame.get("actionType") != action or
+                frame.get("actorPlayerId", actor if action == "set_card_hidden" else None) != actor
+                for frame, action in zip(actions, expected, strict=True))):
+            raise ValueError("the Hide and its payment or correction must belong to the same actor")
+        states = [frame_state(graph, frames, index) for index in [pay - 1, *indices]]
+        boards, target = actor_main_boards(graph, states, actor, seats, "Hide")
+        label = f"RiftAtlas frames {pay}–{end}"
+        check_payment_zones(graph, boards, label, ("legend", "champion", "deck", "trash", "banished"))
+        check_payment_zones(graph, boards[:2], label, ("hand", *ATLAS_BATTLEFIELD_ZONES))
+        check_payment_zones(graph, boards[:4], label, ("base",))
+        check_payment_zones(graph, boards[1:], label, ("runeArea", "runeDeck"))
+        if any(graph.array(state.get("chainEntries")) != [] for state in states):
+            raise ValueError(f"{label}: the recorded placement and correction require an empty source Chain")
+        zone, identity, card = hide_placement(graph, boards[1:4], label)
+        original = catalog.identify(card)
+        if original is None:
+            raise ValueError(f"{label}: the original hidden card is unidentified")
+        log = actor_log_entry(graph, actor, states[2], states[3], label, "board")
+        owner, field = hidden_battlefield(graph, states[3], seats, log, catalog, label)
+        seat = {"n": target}
+        token_facts = []
+        if end != place:
+            return_log = actor_log_entry(graph, actor, states[-4], states[-3], label, "board")
+            corrected_log = actor_log_entry(graph, actor, states[-2], states[-1], label, "board")
+            if (not return_log.endswith(" moved a hidden card to hand.") or
+                    hidden_battlefield(graph, states[-1], seats, corrected_log, catalog, label) != (owner, field)):
+                raise ValueError(f"{label}: the correction must return the original and use the same Battlefield")
+            card, token_facts = hide_correction(graph, boards[3:], zone, identity, card, catalog, seat, label)
+        code = catalog.identify(card)
+        if code is None:
+            raise ValueError(f"{label}: the settled hidden card is unidentified")
+        log = actor_log_entry(graph, actor, states[0], states[1], label)
+        match = re.fullmatch(r".+ recycled 1 (Fury|Calm|Mind|Body|Chaos|Order) rune\.", log)
+        if not match:
+            raise ValueError(f"{label}: the Hide payment must record one recycled Basic Rune")
+        domain = match[1].lower()
+        answers, facts = spell_rune_payment(graph, [boards[0], boards[1], boards[1]], top, catalog,
+                                             0, Counter({domain: 1}), seat, label)
+        detail = f"Hide inferred from {label}"
+        if end != place:
+            detail += f"; placement of {original} was replaced in the source without another payment"
+        answers.append({"inferredHide": {"hide": {"seat": seat, "card": {"code": code}, "owner": {"n": owner},
+                                                  "field": {"code": field}, "payment": {"energy": 0, "power": [domain]}},
+                                          "evidence": detail}})
+        count = sum(card.get("hidden") is True for card in source_zone(graph, boards[-1], zone, label).values())
+        facts.extend([{"hiddenAt": {"seat": seat, "owner": {"n": owner}, "field": {"code": field}, "count": count}},
+                      *token_facts])
+        report.append({"paymentFrame": pay, "placementFrame": place, "settledFrame": end, "source": label,
                        "answers": answers, "facts": facts})
     return report
 
@@ -1020,6 +1184,8 @@ def main() -> None:
                          help="extract answers for a Unit placed at Base after paying by Rune exhaustion")
     options.add_argument("--paid-spell-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract Rune payments and a Spell declared from hand onto an empty Chain")
+    options.add_argument("--hide-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract a paid Hide and an optional immediate correction of the hidden card")
     args = parser.parse_args()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
@@ -1038,6 +1204,9 @@ def main() -> None:
         elif args.paid_spell_answers is not None:
             anchors = json.loads(args.paid_spell_answers.read_text(encoding="utf-8"))
             report = extract_paid_spells(raw, anchors)
+        elif args.hide_answers is not None:
+            anchors = json.loads(args.hide_answers.read_text(encoding="utf-8"))
+            report = extract_hides(raw, anchors)
         else:
             report = audit(raw)
     except (OSError, ValueError, RecursionError) as error:
