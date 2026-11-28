@@ -236,6 +236,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 `record` と `verify` は、指定した観測を全て照合する。不一致は最初に食い違ったゲーム、手番号、項目、期待値と再生結果を示す。`inspect` は再生できた手までを照合し、そのゲームの照合済み件数と後の手に残った件数を `checkedObservations` と `pendingObservations` に出す。
 
+照合できた観測は `matchedObservations` にも出る。`observation` は入力の `observations` 内の0始まりの位置で、`matchedAt` は全ての項目が一致した手番号。元の観測に `source` があればそのラベルも出る。
+
 Lean の `ReplayObservation.checkAt_removed_matched` は、照合待ちから外れた観測の全項目が、指定された手番号の範囲内にある同じ地点で一致したことを示す。
 
 同じ入力とカード定義で記録や照合に成功した後、一手あたりの自動処理の上限を増やしても、チェックポイントと最終結果は一致する。公開されたカードの情報も、各手で同じ順に記録される。[Replay.lean](../RiftboundDriver/Replay.lean)

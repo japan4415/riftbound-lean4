@@ -2027,6 +2027,16 @@ structure ReplayInspectionFailure where
   message : String
 deriving ToJson
 
+/-- The input row and checkpoint at which an independently recorded observation matched. -/
+structure ReplayObservationMatch where
+  /-- Zero-based position in the input's `observations` array. -/
+  observation : Nat
+  /-- Number of answers applied when all facts in that row matched. -/
+  matchedAt : Nat
+  /-- The optional source label supplied with this observation. -/
+  source? : Option String := none
+deriving ToJson
+
 /-- The reproducible prefix of the supplied answers, with an optional diagnostic at its end. -/
 structure ReplayInspection where
   /-- The last successfully applied answer, or 0 for the initial state. -/
@@ -2057,6 +2067,8 @@ structure ReplayInspection where
   checkedObservations : Nat
   /-- The number of observations for later checkpoints in this game. -/
   pendingObservations : Nat
+  /-- Where each already verified source row matched, in checkpoint order. -/
+  matchedObservations : Array ReplayObservationMatch := #[]
 
 private def ReplayAnswer.inferenceEvidence : ReplayAnswer → Option String
   | .inferred _ text | .inferredChance _ text | .inferredCardPick _ text | .inferredStandardMove _ text
@@ -2071,12 +2083,43 @@ def ReplayInspection.withEarlierGames (inspection : ReplayInspection) (games : A
     if game.summary.exact then none else some (index + 1)
   { inspection with exact := inspection.exact && inexact.isEmpty, inexactEarlierGames := inexact }
 
+/-- Preserve source row numbers without copying their facts into the match report. -/
+def ReplayObservationMatch.collect (inputRows : List (ReplayObservation × Nat))
+    (pending : List ReplayObservation) (checkpoint : Nat) :
+    List (ReplayObservation × Nat) × List ReplayObservationMatch :=
+  let (verified, waiting) := inputRows.partition (fun (row, _) =>
+    row.checkpoint <= checkpoint && !pending.contains row)
+  (waiting, verified.map (fun (row, number) => ⟨number, checkpoint, row.source?⟩))
+
+/-- A row reported after a successful check matched all its facts inside its window. -/
+theorem ReplayObservationMatch.reported_facts {inputRows : List (ReplayObservation × Nat)}
+    {schedule pending : List ReplayObservation} {checkpoint : Nat} {state : GameState}
+    {events : List Event} {disclosures : List CardDisclosure} {before : Option GameState}
+    {history : ReplayObservationHistory} {report : ReplayObservationMatch}
+    (indexed : ∀ pair ∈ inputRows, pair.1 ∈ schedule)
+    (checked : ReplayObservation.checkAt schedule checkpoint state events disclosures before history = .ok pending)
+    (emitted : report ∈ (ReplayObservationMatch.collect inputRows pending checkpoint).2) :
+    ∃ row, (row, report.observation) ∈ inputRows ∧ report.matchedAt = checkpoint ∧
+      row.checkpoint ≤ checkpoint ∧ checkpoint ≤ row.through?.getD row.checkpoint ∧
+      row.checkFacts state events disclosures before history = .ok () := by
+  simp only [ReplayObservationMatch.collect, List.partition_eq_filter_filter] at emitted
+  obtain ⟨⟨row, number⟩, member, rfl⟩ := List.mem_map.mp emitted
+  obtain ⟨original, predicate⟩ := List.mem_filter.mp member
+  rw [Bool.and_eq_true] at predicate
+  have removed : row ∉ pending := by
+    simpa using predicate.2
+  exact ⟨row, original, rfl, ReplayObservation.checkAt_removed_matched checked
+    (indexed (row, number) original) removed⟩
+
 /-- Run the recorded prefix without inventing a choice for an unknown answer. -/
 def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat := 100) (captureFailure : Bool := false) : Except String ReplayInspection := do
   let initial := ReplayPosition.fromState (← input.initial db config)
   let schedule ← input.observationSchedule
   let mut pending ← ReplayObservation.checkAt schedule 0 initial.state []
+  let (waiting, matched) := ReplayObservationMatch.collect (input.observations?.getD []).zipIdx pending 0
+  let mut sourceRows := waiting
+  let mut alignments := matched.toArray
   let mut history : List ReplayPosition := [initial]
   let mut checkpoint := 0
   let mut missing := none
@@ -2100,6 +2143,10 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
       failure := some reason
       break
     | .ok (next, remaining) =>
+      if remaining.length < pending.length then
+        let (waiting, matched) := ReplayObservationMatch.collect sourceRows remaining index
+        sourceRows := waiting
+        alignments := alignments ++ matched.toArray
       pending := remaining
       history := next :: history
       checkpoint := index
@@ -2112,6 +2159,7 @@ def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
     openingOrderEvidence := input.openingOrderEvidence?,
     checkedObservations := schedule.length - pending.length,
     pendingObservations := pending.length,
+    matchedObservations := alignments,
     bo1Initiative := input.awaitsBo1Initiative position.state,
     bo1Sideboard := input.awaitsBo1Sideboard position.state }
 

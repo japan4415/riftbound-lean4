@@ -1533,10 +1533,14 @@ def check_duel_observations(folder: Path, command: Callable[..., str], saved: di
     pending["games"][0]["answers"] = [*game["answers"][:index - 1], {"unknown": {"description": "gap"}}]
     inspection = inspect_game(folder, command, pending, 1)
     assert inspection["checkedObservations"] == 1 and inspection["pendingObservations"] == 1
+    initial_match = {"observation": 1, "matchedAt": 0}
+    score_match = {"observation": 0, "matchedAt": index, "source": "00:03:21"}
+    assert inspection["matchedObservations"] == [initial_match]
     assert inspection["missing"] == "gap" and inspection["nextAnswer"] == index
     assert inspect_game(folder, command, pending, 1, explain=True) == inspection
     inspection = inspect_game(folder, command, inputs, 1)
     assert inspection["checkedObservations"] == 2 and inspection["pendingObservations"] == 0
+    assert inspection["matchedObservations"] == [initial_match, score_match]
 
     ranged = deepcopy(inputs)
     observed = ranged["games"][0]["observations"]
@@ -1552,6 +1556,14 @@ def check_duel_observations(folder: Path, command: Callable[..., str], saved: di
     short["games"][0]["answers"] = game["answers"][:index - 1]
     progress = inspect_game(folder, command, short, 1)
     assert progress["checkedObservations"] == 2 and progress["pendingObservations"] == 1
+    earlier_match = {"observation": 2, "matchedAt": index - 1}
+    assert progress["matchedObservations"] == [initial_match, earlier_match]
+    assert inspect_game(folder, command, ranged, 1)["matchedObservations"] == [
+        initial_match, earlier_match, score_match]
+    duplicates = deepcopy(ranged)
+    duplicates["games"][0]["observations"].append(deepcopy(observed[0]))
+    assert inspect_game(folder, command, duplicates, 1)["matchedObservations"] == [
+        initial_match, earlier_match, score_match, {**score_match, "observation": 3}]
     observed[0]["through"] = index - 1
     inspect_game(folder, command, ranged, 1, error=f"no match in checkpoints {index - 2} through {index - 1}")
     observed[0]["through"] = index - 3
@@ -1639,6 +1651,7 @@ def check_public_events(folder: Path, command: Callable[..., str], saved: dict, 
     shortened["games"][0]["answers"] = game["answers"][:played["i"] - 1]
     progress = inspect_game(folder, command, shortened, 1)
     assert progress["checkedObservations"] == 0 and progress["pendingObservations"] == 1
+    assert "matchedObservations" not in progress
     source.write_text(json.dumps(inputs), encoding="utf-8")
     assert json.loads(command("record", source, archive)) == saved["summary"]
     assert json.loads(command("verify", archive)) == saved["summary"]

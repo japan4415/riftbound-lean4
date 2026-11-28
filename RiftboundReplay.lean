@@ -93,6 +93,8 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
       frame.map (fun next => Json.mkObj [("kind", toJson (ctorName next))]) |>.getD Json.null
   let board ← Json.parse (stateJson state {}).1
   let failure := inspection.failure.map (fun value => ("failure", toJson value))
+  let alignments := if inspection.matchedObservations.isEmpty then [] else
+    [("matchedObservations", toJson inspection.matchedObservations)]
   return Json.mkObj ([
     ("game", toJson number), ("checkpoint", toJson inspection.checkpoint),
     ("nextAnswer", toJson (if live then some (inspection.checkpoint + 1) else none)),
@@ -103,7 +105,7 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
     ("checkedObservations", toJson inspection.checkedObservations),
     ("pendingObservations", toJson inspection.pendingObservations),
     ("turnOrder", toJson state.turnOrder), ("clockCalled", toJson state.clock.isSome),
-    ("state", board), ("decision", decision), ("choices", toJson choices)] ++ failure.toList)
+    ("state", board), ("decision", decision), ("choices", toJson choices)] ++ alignments ++ failure.toList)
 
 private def withInspectionDefaults (input : Json) (defaults : List (String × Json)) : Json :=
   match input with
