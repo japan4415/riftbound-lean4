@@ -163,44 +163,20 @@ theorem Effect.ObservedFinite.guessCardType (who : PlayerSel) (unit gear spell :
       | cons another others =>
         exact skip (by simp [runEffect, Effect.pickSel?, runEffect1, resolved])
 
-private theorem advance_scoped_run {s : GameState} {p : PlayerId} {src : ObjId} {env inside : Env}
-    {effect body : Effect} {more : EffectList} {rest : List Frame} {keeps : List Frame → Prop}
-    (wf : s.WF) (reads : MightRead.database s.cards) (finite : body.ObservedFinite)
-    (pending : s.pending = .run p src env (.cons effect more) :: rest)
-    (frames : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
-      [.run p src inside (.cons body .nil), .run p src (env.withMight s.mightTable) more])
-    (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ queue, queue ≠ [] → keeps (insertTriggers queue tail)) :
-    AdvanceTo s (RunContinuation p src more keeps) := by
-  let insideFrames := [Frame.run p src inside (.cons body .nil)]
-  let tail := RunContinuation p src more keeps
-  have keepTail (stack : List Frame) (kept : tail stack) (queue : List PendTrigger) (ne : queue ≠ []) :
-      tail (insertTriggers queue stack) := kept.insert inserted queue ne
-  have entered : AdvanceTo s (ResolutionPrefix insideFrames tail) := by
-    apply advance_run_rule wf reads pending ?_ ?_
-    · dsimp only
-      rw [frames]
-      exact ⟨.run p src (env.withMight s.mightTable) more :: rest, rfl, _, rest, rfl, base⟩
-    · intro stack kept queue ne
-      exact kept.insert (fun _ member => (List.mem_singleton.mp member).symm ▸ rfl) keepTail queue ne
-  apply entered.then reads
-  intro t safe checked keep
-  apply advance_run_frames safe checked keep ?_ keepTail
-  intro f member
-  obtain rfl := List.mem_singleton.mp member
-  exact ⟨p, src, inside, .cons body .nil, rfl, .cons finite .nil⟩
-
 /-- Looking at a private prefix uses the inspected cards in the nested body, then restores
 the outer environment. Its actual observation can open a decision earlier. -/
-theorem Effect.ObservedFinite.lookAtTop (count : Nat) {body : Effect} (finite : body.ObservedFinite) :
-    (Effect.lookAtTop count body).ObservedFinite := by
-  intro s p src env more rest keeps wf reads pending base inserted
+theorem Effect.ObservedFiniteWith.lookAtTop (count : Nat) {body : Effect} {admitted : CardDB → Prop}
+    (finite : body.ObservedFiniteWith admitted) :
+    (Effect.lookAtTop count body).ObservedFiniteWith admitted := by
+  intro s p src env more rest keeps wf reads valid pending base inserted
   let inside := { env.withMight s.mightTable with lookedCards := (s.zone (.player p .mainDeck)).take count }
-  exact advance_scoped_run (inside := inside) wf reads finite pending rfl base inserted
+  exact advance_run_scoped_with (inside := inside) wf reads valid finite pending rfl base inserted
 
 /-- A hand reveal scopes the disclosed cards to the body before returning to the original program. -/
-theorem Effect.ObservedFinite.revealHand (who : PlayerSel) {body : Effect} (finite : body.ObservedFinite) :
-    (Effect.revealHand who body).ObservedFinite := by
-  intro s p src env more rest keeps wf reads pending base inserted
+theorem Effect.ObservedFiniteWith.revealHand (who : PlayerSel) {body : Effect} {admitted : CardDB → Prop}
+    (finite : body.ObservedFiniteWith admitted) :
+    (Effect.revealHand who body).ObservedFiniteWith admitted := by
+  intro s p src env more rest keeps wf reads valid pending base inserted
   let live := env.withMight s.mightTable
   cases resolved : who.resolve s p live with
   | none =>
@@ -210,14 +186,15 @@ theorem Effect.ObservedFinite.revealHand (who : PlayerSel) {body : Effect} (fini
   | some players =>
     let cards := players.flatMap (fun q => s.zone (.player q .hand))
     let inside := { live with revealedCards := cards ++ live.revealedCards }
-    apply advance_scoped_run (inside := inside) wf reads finite pending ?_ base inserted
+    apply advance_run_scoped_with (inside := inside) wf reads valid finite pending ?_ base inserted
     simp [runEffect, Effect.pickSel?, runEffect1, ← show live = env.withMight s.mightTable from rfl, resolved,
       inside, cards, List.flatMap_map]
 
 /-- Revealing several deck tops makes the revealed cards available within its body. -/
-theorem Effect.ObservedFinite.revealDeckTops (who : PlayerSel) {body : Effect} (finite : body.ObservedFinite) :
-    (Effect.revealDeckTops who body).ObservedFinite := by
-  intro s p src env more rest keeps wf reads pending base inserted
+theorem Effect.ObservedFiniteWith.revealDeckTops (who : PlayerSel) {body : Effect} {admitted : CardDB → Prop}
+    (finite : body.ObservedFiniteWith admitted) :
+    (Effect.revealDeckTops who body).ObservedFiniteWith admitted := by
+  intro s p src env more rest keeps wf reads valid pending base inserted
   let live := env.withMight s.mightTable
   cases resolved : who.resolve s p live with
   | none =>
@@ -229,9 +206,24 @@ theorem Effect.ObservedFinite.revealDeckTops (who : PlayerSel) {body : Effect} (
       (s.zone (.player q .mainDeck)).head?.map (fun card => (q, card)))
     let cards := tops.map Prod.snd
     let inside := { live with lookedCards := cards, revealedCards := cards }
-    apply advance_scoped_run (inside := inside) wf reads finite pending ?_ base inserted
+    apply advance_run_scoped_with (inside := inside) wf reads valid finite pending ?_ base inserted
     simp [runEffect, Effect.pickSel?, runEffect1, ← show live = env.withMight s.mightTable from rfl,
       resolved, inside, cards, tops]
+
+/-- Looking at a private prefix executes a certified body with the inspected cards in scope. -/
+theorem Effect.ObservedFinite.lookAtTop (count : Nat) {body : Effect} (finite : body.ObservedFinite) :
+    (Effect.lookAtTop count body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.lookAtTop count (finite.withDatabase (fun _ => True))).unconditional
+
+/-- Revealing a hand runs a certified body with the disclosed cards in scope. -/
+theorem Effect.ObservedFinite.revealHand (who : PlayerSel) {body : Effect} (finite : body.ObservedFinite) :
+    (Effect.revealHand who body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.revealHand who (finite.withDatabase (fun _ => True))).unconditional
+
+/-- Revealing deck tops runs a certified body with the disclosed cards in scope. -/
+theorem Effect.ObservedFinite.revealDeckTops (who : PlayerSel) {body : Effect} (finite : body.ObservedFinite) :
+    (Effect.revealDeckTops who body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.revealDeckTops who (finite.withDatabase (fun _ => True))).unconditional
 
 end Riftbound
 

@@ -100,6 +100,40 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     (finished.cardDef? model).any (fun copied =>
       (finished.cardDef? wearer).any (·.id == copied.id) && finished.hasKw wearer .ganking)
 
+-- Each seat looks, reveals, and attaches its own Equipment in target order.
+#guard radianceCase fun s => do
+  let p := s.me
+  let q := s.you
+  let (s, blade) ← put s p "RAD-150" .base
+  let (s, first) ← put s p "SFD-042" .base
+  let (s, second) ← put s q "SFD-042" .base
+  let (s, ally) ← put s p "VEN-074" .base
+  let (s, opponent) ← put s q "VEN-074" .base
+  let copies : VarId := ⟨"copies"⟩
+  let equipment := Selector.all .you .atBase [.tag ⟨"Equipment"⟩]
+  let unit := Selector.all .you .atBase [.ofType .unit]
+  let attach := Effect.forEach equipment (.prim (.attach .it unit))
+  let detach := Effect.forEach equipment (.prim (.detach .it))
+  let repeated := Effect.repeatN (.var copies) (.seqOf [attach, detach])
+  let disclose := Effect.lookAtTop 1 (.revealHand .you (.revealDeckTops .you repeated))
+  let program := EffectList.cons (.eachPlayer .eachPlayer (.bind copies (.const 2)
+    (.seqOf [disclose, attach]))) .nil
+  let running := { s with pending := [.run p blade {} program, .priority p] }
+  let (finished, events) ← (advance 150 running []).toOption
+  let recorded := events.filter (fun
+    | .lookedAt .. | .handRevealed .. | .revealed .. | .attached .. => true
+    | _ => false)
+  let expected := s.pickOrder.flatMap (fun seat =>
+    let top := (s.zone (.player seat .mainDeck)).take 1
+    let attached := if seat == p then [Event.attached first ally, .attached blade ally]
+      else [.attached second opponent]
+    top.map (.lookedAt seat) ++ [.handRevealed seat (s.zone (.player seat .hand))] ++
+      top.map (.revealed seat) ++ attached ++ attached ++ attached)
+  return attachmentRunSupported running && recorded == expected &&
+    (finished.obj? blade).any (·.attached == some ally) &&
+    (finished.obj? first).any (·.attached == some ally) &&
+    (finished.obj? second).any (·.attached == some opponent)
+
 -- A written replacement that recreates its own attachment needs a stronger certificate.
 #guard !(CardDB.mk [{
   id := cid "LAB-ATTACH-CYCLE", name := "Attachment cycle fixture", types := [.gear],

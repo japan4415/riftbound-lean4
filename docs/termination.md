@@ -348,6 +348,12 @@ Combat Chef で装着費用を払った後のコピー元の選択と、Blade of
 
 Forge of the Fluft は、Chain の解決時にも Battlefield の支配を確認する。さらに Weaponmaster の代替費用と、コピーの後で二つ目の装着に進む入れ子の命令列を照合した。[SpiritforgedA.lean](../RiftboundTest/SpiritforgedA.lean) [RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
 
+### 3az. 対象やプレイヤーごとの装着とカード公開
+
+対象ごとの実行、プレイヤーごとの実行、変数の束縛、回数指定の繰り返しでも、装着時の置換を検査した結果を各効果へ引き継ぐ。対象やプレイヤーは実行時に求め、元の効果に戻る前に、選んだ順で各対象や席の効果を処理する。途中で発生した通常の誘発は解決中の処理の後ろに置く。山札の閲覧、手札の公開、山札の一番上の公開の中でも検査結果を使い、公開したカードへの参照をその効果の内側に保つ。[RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean) [AttachmentWork.lean](../Riftbound/Invariant/AttachmentWork.lean) [DisclosureWork.lean](../Riftbound/Invariant/DisclosureWork.lean)
+
+二人それぞれの Base に Equipment と Unit を置き、閲覧と公開の後で、束縛した回数だけ装着と解除を繰り返す。公開と装着のイベント順、および各 Equipment の最終的な装着先を照合した。[RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

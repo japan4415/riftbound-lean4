@@ -145,7 +145,7 @@ theorem advance_attachment_instruction {s : GameState} {p : PlayerId} {src : Obj
 mutual
 
 /-- Check ordinary effects and the attachment instructions justified by a database certificate.
-Sequences, conditionals and linked costs can carry that certificate into their nested effects. -/
+Carry the certificate into nested effects and each invocation scheduled by the instruction. -/
 def Effect.attachmentWorkSupported : Effect → Bool
   | .prim pr => pr.isAttachmentWork || (Effect.prim pr).observedWorkSupported
   | .seq program => program.attachmentWorkSupported
@@ -153,6 +153,9 @@ def Effect.attachmentWorkSupported : Effect → Bool
   | .doThen (.prim pr) body =>
     (pr.linkedCostSupported && body.attachmentWorkSupported) ||
       (Effect.doThen (.prim pr) body).observedWorkSupported
+  | .bind _ _ body | .forEach _ body | .eachPlayer _ body | .repeatN _ body =>
+    body.attachmentWorkSupported
+  | .lookAtTop _ body | .revealHand _ body | .revealDeckTops _ body => body.attachmentWorkSupported
   | .equipWithCost .. => true
   | effect => effect.observedWorkSupported
 termination_by structural effect => effect
@@ -288,6 +291,13 @@ private theorem Effect.attachmentFinite_of_supported (effect : Effect)
   case ifThen test yes no =>
     obtain ⟨positive, negative⟩ := Bool.and_eq_true_iff.mp supported
     exact .conditional test (yes.attachmentFinite_of_supported positive) (no.attachmentFinite_of_supported negative)
+  case bind _ _ body => exact .bind (body.attachmentFinite_of_supported supported)
+  case forEach _ body => exact .forEach (body.attachmentFinite_of_supported supported)
+  case eachPlayer _ body => exact .eachPlayer (body.attachmentFinite_of_supported supported)
+  case repeatN _ body => exact .repeatN (body.attachmentFinite_of_supported supported)
+  case lookAtTop count body => exact .lookAtTop count (body.attachmentFinite_of_supported supported)
+  case revealHand who body => exact .revealHand who (body.attachmentFinite_of_supported supported)
+  case revealDeckTops who body => exact .revealDeckTops who (body.attachmentFinite_of_supported supported)
   case equipWithCost gear recipient discount => exact .equipWithCost gear recipient discount
   case seq program =>
     intro s p src env more rest keeps wf reads certificate pending base inserted

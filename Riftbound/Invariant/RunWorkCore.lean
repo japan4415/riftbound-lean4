@@ -53,6 +53,11 @@ theorem Effect.ObservedFinite.withDatabase {effect : Effect} (finite : effect.Ob
     (admitted : CardDB → Prop) : effect.ObservedFiniteWith admitted :=
   fun s p src env more rest keeps wf reads _ => finite s p src env more rest keeps wf reads
 
+/-- A database-independent condition of True can be discharged for any invocation. -/
+theorem Effect.ObservedFiniteWith.unconditional {effect : Effect}
+    (finite : effect.ObservedFiniteWith (fun _ => True)) : effect.ObservedFinite :=
+  fun s p src env more rest keeps wf reads => finite s p src env more rest keeps wf reads True.intro
+
 /-- Each instruction in the program is finite under actual observation. -/
 inductive EffectList.ObservedFinite : EffectList → Prop where
   /-- The program has no instructions. -/
@@ -135,11 +140,15 @@ theorem advance_run_program {s : GameState} {p : PlayerId} {src : ObjId} {env : 
 
 private theorem advance_run_program_prefix {s : GameState} {p : PlayerId} {src : ObjId}
     {env nextEnv : Env} {effect : Effect} {program more : EffectList} {rest : List Frame}
-    {keeps : List Frame → Prop} (wf : s.WF) (reads : MightRead.database s.cards)
+    {keeps : List Frame → Prop} {admitted : CardDB → Prop} (wf : s.WF)
+    (reads : MightRead.database s.cards) (valid : admitted s.cards)
     (pending : s.pending = .run p src env (.cons effect more) :: rest)
     (starts : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
       [.run p src nextEnv (program.append more)])
-    (finite : program.ObservedFinite) (base : keeps rest)
+    (advance : ∀ (t : GameState) next tail, t.WF → MightRead.database t.cards → admitted t.cards →
+      t.pending = .run p src next (program.append more) :: tail → keeps tail →
+      AdvanceTo t (RunContinuation p src more keeps))
+    (base : keeps rest)
     (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s (RunContinuation p src more keeps) := by
   have enter : AdvanceTo s (RunContinuation p src (program.append more) keeps) := by
@@ -147,10 +156,10 @@ private theorem advance_run_program_prefix {s : GameState} {p : PlayerId} {src :
     dsimp only
     rw [starts]
     exact ⟨nextEnv, rest, rfl, base⟩
-  apply enter.then reads
-  intro t tWF tReads reached
+  apply enter.thenCards reads
+  intro t tWF tReads cards reached
   obtain ⟨_, _, stack, tracked⟩ := reached
-  exact finite.advance_appended tWF tReads stack tracked inserted
+  exact advance t _ _ tWF tReads (cards.symm ▸ valid) stack tracked
 
 /-- A scheduled, finite prefix of the same Run executes before its original suffix. -/
 theorem Effect.ObservedFinite.ofPrograms {effect : Effect}
@@ -159,27 +168,51 @@ theorem Effect.ObservedFinite.ofPrograms {effect : Effect}
     effect.ObservedFinite := by
   intro s p src env more rest keeps wf reads pending base inserted
   obtain ⟨program, finite, starts⟩ := programs s p src (env.withMight s.mightTable) more
-  exact advance_run_program_prefix wf reads pending starts finite base inserted
+  exact advance_run_program_prefix (admitted := fun _ => True) wf reads True.intro pending starts
+    (fun _ _ _ safe known _ stack tracked => finite.advance_appended safe known stack tracked inserted)
+    base inserted
 
 /-- Nested sequences run their certified instructions before the remaining invocation. -/
 theorem Effect.ObservedFinite.seq {program : EffectList} (finite : program.ObservedFinite) :
     (Effect.seq program).ObservedFinite :=
   .ofPrograms (fun _ _ _ _ _ => ⟨program, finite, rfl⟩)
 
-private theorem Effect.ObservedFinite.replicate {body : Effect} (finite : body.ObservedFinite) (n : Nat) :
-    (EffectList.replicate n body).ObservedFinite := by
-  induction n with
-  | zero => exact .nil
-  | succ n ih => exact .cons finite ih
+private theorem Effect.ObservedFiniteWith.advance_repeated {body : Effect} {admitted : CardDB → Prop}
+    (finite : body.ObservedFiniteWith admitted) (n : Nat)
+    {s : GameState} {p : PlayerId} {src : ObjId} {env : Env} {more : EffectList}
+    {rest : List Frame} {keeps : List Frame → Prop}
+    (wf : s.WF) (reads : MightRead.database s.cards) (valid : admitted s.cards)
+    (pending : s.pending = .run p src env ((EffectList.replicate n body).append more) :: rest)
+    (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) := by
+  induction n generalizing s env rest with
+  | zero => exact .resume wf ⟨env, rest, pending, base⟩
+  | succ n ih =>
+    have head := finite s p src env ((EffectList.replicate n body).append more) rest keeps
+      wf reads valid pending base inserted
+    apply head.thenCards reads
+    intro t safe known cards reached
+    obtain ⟨_, _, stack, tracked⟩ := reached
+    exact ih safe known (cards.symm ▸ valid) stack tracked
+
+/-- A runtime repetition passes the database condition to every invocation. -/
+theorem Effect.ObservedFiniteWith.repeatN {amount : Amount} {body : Effect} {admitted : CardDB → Prop}
+    (finite : body.ObservedFiniteWith admitted) : (Effect.repeatN amount body).ObservedFiniteWith admitted := by
+  intro s p src env more rest keeps wf reads valid pending base inserted
+  let live := env.withMight s.mightTable
+  obtain ⟨n, scheduled⟩ : ∃ n, (runEffect s p src live (.repeatN amount body) more effectAddPolicy).2.1 =
+      [.run p src live ((EffectList.replicate n body).append more)] := by
+    cases count : amount.evalS s p src live with
+    | none => exact ⟨0, by simp only [runEffect, Effect.pickSel?, runEffect1, count]; rfl⟩
+    | some n => exact ⟨n, by simp only [runEffect, Effect.pickSel?, runEffect1, count]⟩
+  exact advance_run_program_prefix wf reads valid pending scheduled
+    (fun _ _ _ safe known checked stack tracked =>
+      finite.advance_repeated n safe known checked stack tracked inserted) base inserted
 
 /-- A runtime repetition consumes a finite number of certified body invocations. -/
 theorem Effect.ObservedFinite.repeatN {amount : Amount} {body : Effect} (finite : body.ObservedFinite) :
-    (Effect.repeatN amount body).ObservedFinite := by
-  apply Effect.ObservedFinite.ofPrograms
-  intro s p src env more
-  cases count : amount.evalS s p src env with
-  | none => exact ⟨.nil, .nil, by simp only [runEffect, Effect.pickSel?, runEffect1, count]; rfl⟩
-  | some n => exact ⟨_, finite.replicate n, by simp only [runEffect, Effect.pickSel?, runEffect1, count]⟩
+    (Effect.repeatN amount body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.repeatN (finite.withDatabase (fun _ => True))).unconditional
 
 /-- A conditional follows the branch selected by the live state and refreshed Might. -/
 theorem Effect.ObservedFinite.ifThen {test : Condition} {yes no : Effect}
@@ -205,12 +238,35 @@ theorem Frame.FiniteRun.isResolution {frame : Frame} (finite : Frame.FiniteRun f
   obtain ⟨_, _, _, _, rfl, _⟩ := finite
   rfl
 
+/-- A resolution frame that can finish whenever the state's card database meets a condition. -/
+private def Frame.FiniteRunWith (frame : Frame) (admitted : CardDB → Prop) : Prop :=
+  frame.isResolution = true ∧
+    ∀ (s : GameState) (rest : List Frame) (keeps : List Frame → Prop),
+      s.WF → MightRead.database s.cards → admitted s.cards → s.pending = frame :: rest →
+      keeps rest → (∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) → AdvanceTo s keeps
+
+private theorem Frame.FiniteRun.withDatabase {frame : Frame} (finite : frame.FiniteRun)
+    (admitted : CardDB → Prop) : frame.FiniteRunWith admitted := by
+  obtain ⟨_, _, _, _, rfl, program⟩ := finite
+  exact ⟨rfl, fun _ _ _ wf reads _ pending base inserted =>
+    advance_run_program wf reads pending program _ base inserted⟩
+
+private theorem Frame.FiniteRunWith.single {admitted : CardDB → Prop} {body : Effect}
+    {p : PlayerId} {src : ObjId} {env : Env} (finite : body.ObservedFiniteWith admitted) :
+    (Frame.run p src env (.cons body .nil)).FiniteRunWith admitted := by
+  refine ⟨rfl, ?_⟩
+  intro s rest keeps wf reads valid pending base inserted
+  apply (finite s p src env .nil rest keeps wf reads valid pending base inserted).then reads
+  intro _ safe known reached
+  obtain ⟨_, _, stack, tracked⟩ := reached
+  exact advance_run_program safe known stack .nil keeps tracked inserted
+
 /-- Execute a list of certified Run frames, preserving the order of ordinary triggers queued
 behind those frames. -/
-theorem advance_run_frames {s : GameState} {frames : List Frame} {keeps : List Frame → Prop}
-    (wf : s.WF) (reads : MightRead.database s.cards)
+private theorem advance_run_frames_with {s : GameState} {frames : List Frame} {keeps : List Frame → Prop}
+    {admitted : CardDB → Prop} (wf : s.WF) (reads : MightRead.database s.cards) (valid : admitted s.cards)
     (pending : ResolutionPrefix frames keeps s.pending)
-    (finite : ∀ f ∈ frames, Frame.FiniteRun f)
+    (finite : ∀ f ∈ frames, Frame.FiniteRunWith f admitted)
     (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s keeps := by
   induction frames generalizing s with
@@ -218,15 +274,47 @@ theorem advance_run_frames {s : GameState} {frames : List Frame} {keeps : List F
     obtain ⟨tail, ready, tracked⟩ := pending
     exact .resume wf (ready.symm ▸ tracked)
   | cons first later ih =>
-    obtain ⟨p, src, env, program, rfl, active⟩ := finite first List.mem_cons_self
     obtain ⟨tail, ready, tracked⟩ := pending
-    have remaining (f : Frame) (inLater : f ∈ later) : Frame.FiniteRun f :=
+    have remaining (f : Frame) (inLater : f ∈ later) : Frame.FiniteRunWith f admitted :=
       finite f (List.mem_cons_of_mem _ inLater)
-    have begins : s.pending = .run p src env program :: (later ++ tail) := ready
+    have begins : s.pending = first :: (later ++ tail) := ready
     let waits := ResolutionPrefix later keeps
-    have work := advance_run_program wf reads begins active waits ⟨tail, rfl, tracked⟩
-      (fun _ keep q ne => keep.insert (fun f member => (remaining f member).isResolution) inserted q ne)
-    exact work.then reads (fun state safe checked keep => ih safe checked keep remaining)
+    have work := (finite first List.mem_cons_self).2 s (later ++ tail) waits wf reads valid begins
+      ⟨tail, rfl, tracked⟩
+      (fun _ keep q ne => keep.insert (fun f member => (remaining f member).1) inserted q ne)
+    exact work.thenCards reads (fun _ safe checked cards keep => ih safe checked (cards.symm ▸ valid) keep remaining)
+
+/-- Execute a list of certified Run frames in dispatcher order. -/
+theorem advance_run_frames {s : GameState} {frames : List Frame} {keeps : List Frame → Prop}
+    (wf : s.WF) (reads : MightRead.database s.cards)
+    (pending : ResolutionPrefix frames keeps s.pending)
+    (finite : ∀ f ∈ frames, Frame.FiniteRun f)
+    (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s keeps :=
+  advance_run_frames_with (admitted := fun _ => True) wf reads True.intro pending
+    (fun f mem => (finite f mem).withDatabase _) inserted
+
+/-- Follow the certified Runs scheduled before the original invocation. -/
+private theorem advance_run_forks_with {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
+    {effect : Effect} {more : EffectList} {rest frames : List Frame} {keeps : List Frame → Prop}
+    {admitted : CardDB → Prop} (wf : s.WF) (reads : MightRead.database s.cards) (valid : admitted s.cards)
+    (pending : s.pending = .run p src env (.cons effect more) :: rest)
+    (scheduled : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
+      frames ++ [.run p src (env.withMight s.mightTable) more])
+    (finite : ∀ f ∈ frames, Frame.FiniteRunWith f admitted) (base : keeps rest)
+    (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) := by
+  let resumes := RunContinuation p src more keeps
+  have entered : AdvanceTo s (ResolutionPrefix frames resumes) := by
+    refine advance_run_rule wf reads pending ?_ ?_
+    · dsimp only
+      rw [scheduled, List.append_assoc]
+      exact ⟨_, rfl, ⟨_, rest, rfl, base⟩⟩
+    · exact fun _ route q ne => route.insert (fun f member => (finite f member).1)
+        (fun _ resume q' ne' => resume.insert inserted q' ne') q ne
+  exact entered.thenCards reads (fun _ safe checked cards queued =>
+    advance_run_frames_with safe checked (cards.symm ▸ valid) queued finite
+      (fun _ resume q ne => resume.insert inserted q ne))
 
 /-- Follow the certified Runs scheduled before the original invocation. -/
 theorem advance_run_forks {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
@@ -237,31 +325,51 @@ theorem advance_run_forks {s : GameState} {p : PlayerId} {src : ObjId} {env : En
       frames ++ [.run p src (env.withMight s.mightTable) more])
     (finite : ∀ f ∈ frames, Frame.FiniteRun f) (base : keeps rest)
     (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) :=
+  advance_run_forks_with (admitted := fun _ => True) wf reads True.intro pending scheduled
+    (fun f mem => (finite f mem).withDatabase _) base inserted
+
+/-- Execute a single certified body in a derived environment before resuming the original Run. -/
+theorem advance_run_scoped_with {s : GameState} {p : PlayerId} {src : ObjId} {env inside : Env}
+    {effect body : Effect} {more : EffectList} {rest : List Frame} {keeps : List Frame → Prop}
+    {admitted : CardDB → Prop} (wf : s.WF) (reads : MightRead.database s.cards) (valid : admitted s.cards)
+    (finite : body.ObservedFiniteWith admitted)
+    (pending : s.pending = .run p src env (.cons effect more) :: rest)
+    (frames : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
+      [.run p src inside (.cons body .nil), .run p src (env.withMight s.mightTable) more])
+    (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s (RunContinuation p src more keeps) := by
-  let resumes := RunContinuation p src more keeps
-  have entered : AdvanceTo s (ResolutionPrefix frames resumes) := by
-    refine advance_run_rule wf reads pending ?_ ?_
-    · dsimp only
-      rw [scheduled, List.append_assoc]
-      exact ⟨_, rfl, ⟨_, rest, rfl, base⟩⟩
-    · exact fun _ route q ne => route.insert (fun f member => (finite f member).isResolution)
-        (fun _ resume q' ne' => resume.insert inserted q' ne') q ne
-  exact entered.then reads (fun state safe checked queued =>
-    advance_run_frames safe checked queued finite (fun _ resume q ne => resume.insert inserted q ne))
+  apply advance_run_forks_with (frames := [.run p src inside (.cons body .nil)])
+    wf reads valid pending frames ?_ base inserted
+  intro f member
+  obtain rfl := List.mem_singleton.mp member
+  exact Frame.FiniteRunWith.single finite
+
+private theorem Effect.ObservedFiniteWith.ofForks {effect : Effect} {admitted : CardDB → Prop}
+    (forks : ∀ s p src env more, ∃ frames,
+      (runEffect s p src env effect more effectAddPolicy).2.1 = frames ++ [.run p src env more] ∧
+      ∀ f ∈ frames, Frame.FiniteRunWith f admitted) :
+    effect.ObservedFiniteWith admitted := by
+  intro s p src env more rest keeps wf reads valid pending base inserted
+  obtain ⟨frames, scheduled, finite⟩ := forks s p src (env.withMight s.mightTable) more
+  exact advance_run_forks_with wf reads valid pending scheduled finite base inserted
 
 private theorem Effect.ObservedFinite.ofForks {effect : Effect}
     (forks : ∀ s p src env more, ∃ frames,
       (runEffect s p src env effect more effectAddPolicy).2.1 = frames ++ [.run p src env more] ∧
       ∀ f ∈ frames, Frame.FiniteRun f) :
     effect.ObservedFinite := by
-  intro s p src env more rest keeps wf reads pending base inserted
-  obtain ⟨frames, scheduled, finite⟩ := forks s p src (env.withMight s.mightTable) more
-  exact advance_run_forks wf reads pending scheduled finite base inserted
+  apply Effect.ObservedFiniteWith.unconditional
+  apply Effect.ObservedFiniteWith.ofForks
+  intro s p src env more
+  obtain ⟨frames, scheduled, finite⟩ := forks s p src env more
+  exact ⟨frames, scheduled, fun f member => (finite f member).withDatabase _⟩
 
 /-- A binding runs the certified body in the derived environment. -/
-theorem Effect.ObservedFinite.bind {name : VarId} {amount : Amount} {body : Effect}
-    (finite : body.ObservedFinite) : (Effect.bind name amount body).ObservedFinite := by
-  apply Effect.ObservedFinite.ofForks
+theorem Effect.ObservedFiniteWith.bind {name : VarId} {amount : Amount} {body : Effect}
+    {admitted : CardDB → Prop} (finite : body.ObservedFiniteWith admitted) :
+    (Effect.bind name amount body).ObservedFiniteWith admitted := by
+  apply Effect.ObservedFiniteWith.ofForks
   intro s p src env more
   cases value : amount.evalS s p src env with
   | none => exact ⟨[], by simp [runEffect, Effect.pickSel?, runEffect1, value], by simp⟩
@@ -270,12 +378,13 @@ theorem Effect.ObservedFinite.bind {name : VarId} {amount : Amount} {body : Effe
     · simp [runEffect, Effect.pickSel?, runEffect1, value]
     · intro f member
       obtain rfl := List.mem_singleton.mp member
-      exact ⟨_, _, _, _, rfl, .cons finite .nil⟩
+      exact Frame.FiniteRunWith.single finite
 
 /-- A finite selection gives a finite list of body invocations. -/
-theorem Effect.ObservedFinite.forEach {sel : Selector} {body : Effect}
-    (finite : body.ObservedFinite) : (Effect.forEach sel body).ObservedFinite := by
-  apply Effect.ObservedFinite.ofForks
+theorem Effect.ObservedFiniteWith.forEach {sel : Selector} {body : Effect}
+    {admitted : CardDB → Prop} (finite : body.ObservedFiniteWith admitted) :
+    (Effect.forEach sel body).ObservedFiniteWith admitted := by
+  apply Effect.ObservedFiniteWith.ofForks
   intro s p src env more
   cases selected : sel.eval s p src env with
   | none => exact ⟨[], by simp [runEffect, Effect.pickSel?, runEffect1, selected], by simp⟩
@@ -284,12 +393,13 @@ theorem Effect.ObservedFinite.forEach {sel : Selector} {body : Effect}
     · simp [runEffect, Effect.pickSel?, runEffect1, selected]
     · intro f member
       obtain ⟨_, _, rfl⟩ := List.mem_map.mp member
-      exact ⟨_, _, _, _, rfl, .cons finite .nil⟩
+      exact Frame.FiniteRunWith.single finite
 
 /-- Each selected player receives a terminating body with the appropriate controller. -/
-theorem Effect.ObservedFinite.eachPlayer {who : PlayerSel} {body : Effect}
-    (finite : body.ObservedFinite) : (Effect.eachPlayer who body).ObservedFinite := by
-  apply Effect.ObservedFinite.ofForks
+theorem Effect.ObservedFiniteWith.eachPlayer {who : PlayerSel} {body : Effect}
+    {admitted : CardDB → Prop} (finite : body.ObservedFiniteWith admitted) :
+    (Effect.eachPlayer who body).ObservedFiniteWith admitted := by
+  apply Effect.ObservedFiniteWith.ofForks
   intro s p src env more
   let seats : Option (List PlayerId) := match who with
     | .controllerOf i =>
@@ -314,7 +424,22 @@ theorem Effect.ObservedFinite.eachPlayer {who : PlayerSel} {body : Effect}
     refine ⟨players.map (fun q => .run q src playerEnv (.cons body .nil)), by rw [rule, selected], ?_⟩
     intro f member
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp member
-    exact ⟨_, _, _, _, rfl, .cons finite .nil⟩
+    exact Frame.FiniteRunWith.single finite
+
+/-- A binding runs the certified body in the derived environment. -/
+theorem Effect.ObservedFinite.bind {name : VarId} {amount : Amount} {body : Effect}
+    (finite : body.ObservedFinite) : (Effect.bind name amount body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.bind (finite.withDatabase (fun _ => True))).unconditional
+
+/-- A finite selection gives a finite list of body invocations. -/
+theorem Effect.ObservedFinite.forEach {sel : Selector} {body : Effect}
+    (finite : body.ObservedFinite) : (Effect.forEach sel body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.forEach (finite.withDatabase (fun _ => True))).unconditional
+
+/-- Each selected player receives a terminating body with the appropriate controller. -/
+theorem Effect.ObservedFinite.eachPlayer {who : PlayerSel} {body : Effect}
+    (finite : body.ObservedFinite) : (Effect.eachPlayer who body).ObservedFinite :=
+  (Effect.ObservedFiniteWith.eachPlayer (finite.withDatabase (fun _ => True))).unconditional
 
 /-- Resolve a Run instruction that immediately presents a decision, including its observer. -/
 theorem advance_run_decision {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
@@ -345,7 +470,9 @@ theorem Effect.ObservedFinite.ofProgramOrDecision {effect : Effect}
         (∃ f tail, frames = f :: tail ∧ NonNeutralDecision (f :: tail))) : effect.ObservedFinite := by
   intro s p src env more rest keeps wf reads pending base inserted
   rcases routes s p src (env.withMight s.mightTable) more with ⟨_, _, finite, starts⟩ | ⟨_, _, choice, idle⟩
-  · exact advance_run_program_prefix wf reads pending starts finite base inserted
+  · exact advance_run_program_prefix (admitted := fun _ => True) wf reads True.intro pending starts
+      (fun _ _ _ safe known _ stack tracked => finite.advance_appended safe known stack tracked inserted)
+      base inserted
   · apply advance_run_decision wf reads pending
     dsimp only
     rw [choice]
