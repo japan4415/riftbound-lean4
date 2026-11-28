@@ -1144,12 +1144,14 @@ def actor_main_boards(graph: ReplayGraph, states: list[dict], actor: str, seats:
 
 
 def actor_log_entry(graph: ReplayGraph, actor: str, before: dict, after: dict, label: str,
-                    kind: str = "resource") -> str:
+                    kind: str = "resource", *, ending: str | None = None) -> str:
     previous = {entry.get("id") for row in graph.array(before.get("log")) or []
                 if (entry := graph.object(row)) and isinstance(entry.get("id"), str)}
     records = [entry.get("text") for row in graph.array(after.get("log")) or []
                if (entry := graph.object(row)) and isinstance(entry.get("id"), str) and entry["id"] not in previous
                and entry.get("authorPlayerId") == actor and entry.get("actionKind") == kind]
+    if ending is not None:
+        records = [text for text in records if isinstance(text, str) and text.endswith(ending)]
     if len(records) != 1 or not isinstance(records[0], str):
         raise ValueError(f"{label}: expected one new {kind} log entry from the actor")
     return records[0]
@@ -2197,6 +2199,64 @@ def extract_hides(raw: object, anchors: object) -> list[dict]:
     return report
 
 
+def extract_end_turns(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats, catalog = source_seats(anchors), observation_card_catalog()
+    if sorted(seats.values()) != [0, 1]:
+        raise ValueError("End Turn needs both Duel seats")
+    requests = anchors.get("turns")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one End Turn")
+    used, report = set(), []
+    for row in requests:
+        position = row.get("frame") if isinstance(row, dict) else None
+        if not natural(position) or not 0 < position < len(frames) or position in used:
+            raise ValueError("End Turn needs a distinct source frame with a preceding state")
+        used.add(position)
+        frame = graph.object(frames[position]) or {}
+        frame_actor = frame.get("actorPlayerId")
+        label = f"RiftAtlas End Turn at frame {position}"
+        if frame.get("actionType") != "end_turn" or not isinstance(frame_actor, str):
+            raise ValueError(f"{label}: expected a recorded End Turn and actor")
+        before, after = (frame_state(graph, frames, index) for index in (position - 1, position))
+        players = mapped_player_ids(seat_players(graph, before), seats)
+        old_turn = before.get("turnNumber")
+        actor = before.get("activeTurnPlayerId")
+        target = players.get(actor) if isinstance(actor, str) else None
+        next_actor = after.get("activeTurnPlayerId")
+        if (len(players) != 2 or players != mapped_player_ids(seat_players(graph, after), seats)
+                or target is None or not natural(old_turn)
+                or (before.get("phase"), before.get("activeTurnStep")) != ("in_game", "main")
+                or after.get("phase") != "in_game" or after.get("activeTurnStep") not in ("beginning", "main")
+                or not isinstance(next_actor, str) or players.get(next_actor) != 1 - target
+                or after.get("turnNumber") != old_turn + 1):
+            raise ValueError(f"{label}: the other Duel seat must begin the next turn")
+        actor_log_entry(graph, actor, before, after, label, "turn", ending=" ended their turn.")
+        if frame_actor != actor:
+            if frame_actor != next_actor:
+                raise ValueError(f"{label}: the frame actor must belong to the turn transition")
+            score_log = actor_log_entry(graph, next_actor, before, after, label, "score")
+            match = re.fullmatch(r".+ scored ([1-9]\d*) at turn start\. Score: (\d+) → (\d+)\.", score_log)
+            scores = [(graph.object(player.get("board")) or {}).get("score") for state in (before, after)
+                      for player in seat_players(graph, state).values() if player.get("id") == next_actor]
+            if match is None or not all(natural(score) for score in scores):
+                raise ValueError(f"{label}: the next seat's frame attribution needs a matching start-of-turn score")
+            gain, old_score, new_score = map(int, match.groups())
+            if scores != [old_score, new_score] or old_score + gain != new_score:
+                raise ValueError(f"{label}: the scoreboard disagrees with the start-of-turn log")
+        check_chain_before_board_action(graph, frames, position - 1, [before], actor, catalog, label)
+        if graph.array(after.get("chainEntries")) != []:
+            raise ValueError(f"{label}: the next turn must have an empty source Chain")
+        answer = {"inferred": {"action": {"actor": {"player": {"p": {"n": target}}}, "kind": "pass"},
+                               "evidence": label}}
+        facts = [{"turn": {"number": old_turn + 1}}, {"active": {"seat": {"n": 1 - target}}}]
+        report.append({"frames": [position], "source": label, "answers": [answer], "facts": facts})
+    return report
+
+
 def compose_answers(value: object, label: str) -> list[dict]:
     if (not isinstance(value, list) or any(not isinstance(answer, dict) or len(answer) != 1
                                           or "unknown" in answer for answer in value)):
@@ -2209,14 +2269,15 @@ def compose_segment(raw: object, anchors: dict, segment: dict) -> tuple[int | No
     if kind in ("actions", "gap"):
         return segment.get("firstFrame"), segment.get("lastFrame"), {}
     extractors = {
-        "unit": extract_paid_units, "spell": extract_paid_spells, "move": extract_standard_moves,
-        "hide": extract_hides, "equip": extract_equips,
+        "unit": ("plays", extract_paid_units), "spell": ("plays", extract_paid_spells),
+        "move": ("moves", extract_standard_moves), "hide": ("plays", extract_hides),
+        "equip": ("plays", extract_equips), "endTurn": ("turns", extract_end_turns),
     }
     if not isinstance(kind, str) or kind not in extractors or not isinstance(alignment := segment.get("alignment"), dict):
         raise ValueError("each source segment needs a supported kind and its alignment or frame range")
-    key = "moves" if kind == "move" else "plays"
-    [report] = extractors[kind](raw, {**anchors, key: [alignment]})
-    if kind in ("move", "equip"):
+    key, extract = extractors[kind]
+    [report] = extract(raw, {**anchors, key: [alignment]})
+    if "frames" in report:
         first, last = report["frames"][0], report["frames"][-1]
     else:
         first = report["paymentFrame"]
@@ -2345,6 +2406,8 @@ def main() -> None:
                          help="extract a single Standard Move or Units traveling together")
     options.add_argument("--equip-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a recorded Rune-powered Equip and its attachment")
+    options.add_argument("--end-turn-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract a recorded End Turn and the next active seat")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
@@ -2384,6 +2447,9 @@ def main() -> None:
         elif args.equip_answers is not None:
             anchors = json.loads(args.equip_answers.read_text(encoding="utf-8"))
             report = extract_equips(raw, anchors)
+        elif args.end_turn_answers is not None:
+            anchors = json.loads(args.end_turn_answers.read_text(encoding="utf-8"))
+            report = extract_end_turns(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)

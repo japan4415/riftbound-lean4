@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from audit_atlas_replay import (
     ReplayGraph, apply_manual_restorations, audit, audit_timeline, compose_observed_game,
-    extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
+    extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
     extract_observed_opening, extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
@@ -615,6 +615,32 @@ class AtlasReplayAuditTest(unittest.TestCase):
         players[1]["board"]["runeDeck"][0]["id"] = players[0]["board"]["runeDeck"][0]["id"]
         with self.assertRaisesRegex(ValueError, "needs identified distinct cards in runeDeck"):
             extract_observed_opening(raw, alignment)
+
+    def test_end_turn_uses_previous_active_seat_when_the_next_seat_scores(self):
+        players = [{"id": f"p{seat}", "seat": seat, "board": {"score": 2}} for seat in (0, 1)]
+        next_players = deepcopy(players)
+        next_players[1]["board"]["score"] = 3
+        first = {"phase": "in_game", "activeTurnStep": "main", "turnNumber": 3,
+                 "activeTurnPlayerId": "p0", "players": players, "chainEntries": [], "log": []}
+        last = {**first, "turnNumber": 4, "activeTurnPlayerId": "p1", "players": next_players, "log": [
+            {"id": "2", "authorPlayerId": "p1", "actionKind": "score",
+             "text": "Second scored 1 at turn start. Score: 2 → 3."},
+            {"id": "1", "authorPlayerId": "p0", "actionKind": "turn", "text": "First ended their turn."},
+        ]}
+        end = {"actionType": "end_turn", "actorPlayerId": "p1", "state": last}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [{"state": first}, end]}}
+        anchors = {"seats": [{"source": n, "target": n} for n in (0, 1)], "turns": [{"frame": 1}]}
+        [found] = extract_end_turns(raw, anchors)
+        self.assertEqual(found["answers"][0]["inferred"]["action"],
+                         {"actor": {"player": {"p": {"n": 0}}}, "kind": "pass"})
+        self.assertEqual(found["facts"], [{"turn": {"number": 4}}, {"active": {"seat": {"n": 1}}}])
+        next_players[1]["board"]["score"] = 4
+        with self.assertRaisesRegex(ValueError, "scoreboard disagrees"):
+            extract_end_turns(raw, anchors)
+        next_players[1]["board"]["score"] = 3
+        last["log"].pop()
+        with self.assertRaisesRegex(ValueError, "expected one new turn log entry"):
+            extract_end_turns(raw, anchors)
 
     def test_standard_moves_keep_existing_group_members_separate_from_recruited_token(self):
         field = "Trifarian War Camp"
