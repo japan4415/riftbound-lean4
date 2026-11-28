@@ -1449,9 +1449,13 @@ theorem ReplayPosition.publicEventsAfter_eq (current : ReplayPosition) (history 
 /-- Check the new checkpoint with access to the preceding chronological recording when requested. -/
 private def checkPositionObservations (pending : List ReplayObservation) (index : Nat)
     (next : ReplayPosition) (history : List ReplayPosition) : Except String (List ReplayObservation) :=
+  let ifAvailable {α : Type} (read : Nat → List α) (after : Nat) :=
+    if after < index then some (read after) else none
   ReplayObservation.checkAt pending index next.state next.events next.disclosures
-    (history.head?.map ReplayPosition.state) (fun after =>
-      if after < index then some (next.publicEventsAfter history index after) else none)
+    (history.head?.map ReplayPosition.state) {
+      publicEventsAfter := ifAvailable (next.publicEventsAfter history index),
+      disclosuresAfter := ifAvailable fun after =>
+        (((next :: history).take (index - after)).reverse.flatMap (·.disclosures)) }
 
 /-- One draw from a position in the deck at the rewind target. -/
 private structure DrawSlot extends ObservedDraw where

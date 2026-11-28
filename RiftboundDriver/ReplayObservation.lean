@@ -275,7 +275,20 @@ inductive ReplayObservationFact where
   | eventsAcrossAnswers (afterCheckpoint : Nat) (events : List ReplayPublicEvent)
   /-- These public reveals and private looks occurred in order during this answer. -/
   | disclosuresInOrder (disclosures : List ReplayObservedDisclosure)
+  /-- These public reveals and private looks occurred after the given checkpoint, up to this one. -/
+  | disclosuresAcrossAnswers (afterCheckpoint : Nat) (disclosures : List ReplayObservedDisclosure)
 deriving DecidableEq, Repr, ToJson, FromJson
+
+private def ReplayObservationFact.historyStart? : ReplayObservationFact → Option Nat
+  | .eventsAcrossAnswers after _ | .disclosuresAcrossAnswers after _ => some after
+  | _ => none
+
+/-- Read observations from an earlier checkpoint up to the one currently under review. -/
+structure ReplayObservationHistory where
+  /-- Public events after the supplied checkpoint. -/
+  publicEventsAfter : Nat → Option (List ReplayPublicEvent) := fun _ => none
+  /-- Public reveals and private looks after the supplied checkpoint. -/
+  disclosuresAfter : Nat → Option (List CardDisclosure) := fun _ => none
 
 /-- Facts from a source such as a scoreboard, video frame or independent game log. -/
 structure ReplayObservation where
@@ -289,23 +302,36 @@ structure ReplayObservation where
   through? : Option Nat := none
 deriving DecidableEq, Repr, ToJson, FromJson
 
-/-- Reject reversed observation windows and invalid start checkpoints for event history. -/
+/-- Reject reversed observation windows and invalid start checkpoints for recorded history. -/
 def ReplayObservation.checkWindow (observation : ReplayObservation) : Except String Unit := do
   if let some last := observation.through? then
     if last < observation.checkpoint then
       throw s!"checkpoint {observation.checkpoint}: observation window ends before it starts ({last})"
   for fact in observation.facts do
-    if let .eventsAcrossAnswers after _ := fact then
+    if let some after := fact.historyStart? then
       let last := observation.through?.getD observation.checkpoint
       unless after < last do
         throw s!"checkpoint {last}: event history must start at an earlier checkpoint"
 
 /-- Does this answer need to retain faces during the automatic work between decisions? -/
 def ReplayObservation.wantsDisclosures (schedule : List ReplayObservation) (checkpoint : Nat) : Bool :=
-  (schedule.takeWhile (·.checkpoint <= checkpoint)).any fun observation =>
+  schedule.any fun observation =>
     checkpoint <= observation.through?.getD observation.checkpoint && observation.facts.any fun
-      | .disclosuresInOrder (_ :: _) => true
+      | .disclosuresInOrder (_ :: _) => observation.checkpoint <= checkpoint
+      | .disclosuresAcrossAnswers after (_ :: _) => after < checkpoint
       | _ => false
+
+/-- A pending private observation requests every answer in its span, including answers before
+its candidate end checkpoints. -/
+theorem ReplayObservation.wantsDisclosures_of_span {schedule : List ReplayObservation}
+    {observation : ReplayObservation} {after checkpoint : Nat} {first : ReplayObservedDisclosure}
+    {rest : List ReplayObservedDisclosure} (scheduled : observation ∈ schedule)
+    (requests : .disclosuresAcrossAnswers after (first :: rest) ∈ observation.facts)
+    (started : after < checkpoint) (within : checkpoint ≤ observation.through?.getD observation.checkpoint) :
+    ReplayObservation.wantsDisclosures schedule checkpoint = true := by
+  simp only [wantsDisclosures, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨observation, scheduled, within, .disclosuresAcrossAnswers after (first :: rest), requests,
+    decide_eq_true started⟩
 
 private def checkFactValue {α : Type} [DecidableEq α] [ToJson α]
     (label : String) (expected actual : α) : Except String Unit :=
@@ -437,9 +463,16 @@ private def CardDisclosure.covers (actual : CardDisclosure) (expected : ReplayOb
   actual.onlyFor == expected.onlyFor &&
     expected.cards.all (fun card => expected.cards.count card <= actual.cards.count card)
 
+private def checkDisclosureOrder (s : GameState) (expected : List ReplayObservedDisclosure)
+    (actual : List CardDisclosure) : Except String Unit := do
+  for reveal in expected do
+    reveal.onlyFor.forM (observeSeat s)
+  unless observedInOrder expected actual CardDisclosure.covers do
+    throw "the recorded card disclosures did not occur in order for the requested audiences"
+
 private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : GameState)
     (events : List Event) (disclosures : List CardDisclosure) (before : Option GameState)
-    (eventsAfter : Nat → Option (List ReplayPublicEvent)) : Except String Unit := do
+    (history : ReplayObservationHistory) : Except String Unit := do
   match fact with
   | .turn number => checkFactValue "turn" number s.turn
   | .phase expectedPhase => checkFactValue "phase" expectedPhase s.phase
@@ -531,13 +564,14 @@ private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : Game
   | .eventsInOrder expected =>
     checkPublicEventOrder "public events" expected (ReplayPublicEvent.observe s before events)
   | .eventsAcrossAnswers after expected =>
-    let some actual := eventsAfter after | throw s!"event history after checkpoint {after} is unavailable"
+    let some actual := history.publicEventsAfter after
+      | throw s!"event history after checkpoint {after} is unavailable"
     checkPublicEventOrder s!"public events after checkpoint {after}" expected actual
-  | .disclosuresInOrder expected =>
-    for reveal in expected do
-      reveal.onlyFor.forM (observeSeat s)
-    unless observedInOrder expected disclosures CardDisclosure.covers do
-      throw "the recorded card disclosures did not occur in order for the requested audiences"
+  | .disclosuresInOrder expected => checkDisclosureOrder s expected disclosures
+  | .disclosuresAcrossAnswers after expected =>
+    let some actual := history.disclosuresAfter after
+      | throw s!"card disclosure history after checkpoint {after} is unavailable"
+    checkDisclosureOrder s expected actual
   | .clockCalled called => checkFactValue "clock called" called s.clock.isSome
   | .result expected =>
     match expected, s.result with
@@ -549,8 +583,8 @@ private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : Game
 /-- Check the facts together against one checkpoint's state and events. -/
 def ReplayObservation.checkFacts (observation : ReplayObservation) (s : GameState)
     (events : List Event) (disclosures : List CardDisclosure) (before : Option GameState)
-    (eventsAfter : Nat → Option (List ReplayPublicEvent) := fun _ => none) : Except String PUnit :=
-  observation.facts.forM (fun fact => fact.check s events disclosures before eventsAfter)
+    (history : ReplayObservationHistory := {}) : Except String PUnit :=
+  observation.facts.forM (fun fact => fact.check s events disclosures before history)
 
 private def checkEligibleObservation (checkpoint : Nat) (check : ReplayObservation → Except String PUnit)
     (observation : ReplayObservation) : Except String (Option ReplayObservation) :=
@@ -569,12 +603,11 @@ private def checkEligibleObservation (checkpoint : Nat) (check : ReplayObservati
 /-- Validate the observations at this position and advance an ordered observation schedule. -/
 def ReplayObservation.checkAt (schedule : List ReplayObservation) (checkpoint : Nat)
     (s : GameState) (events : List Event := []) (disclosures : List CardDisclosure := [])
-    (before : Option GameState := none)
-    (eventsAfter : Nat → Option (List ReplayPublicEvent) := fun _ => none) :
+    (before : Option GameState := none) (history : ReplayObservationHistory := {}) :
     Except String (List ReplayObservation) :=
   let (eligible, later) := schedule.span (fun observation => observation.checkpoint <= checkpoint)
   let check := checkEligibleObservation checkpoint
-    (fun observation => observation.checkFacts s events disclosures before eventsAfter)
+    (fun observation => observation.checkFacts s events disclosures before history)
   (eligible.filterMapM check).map (· ++ later)
 
 private theorem checkEligible_keeps_original {index : Nat}
@@ -662,22 +695,21 @@ private theorem discharge_of_removed {index : Nat} {check : ReplayObservation �
 /-- An observation removed by a successful checkpoint check matched every fact within its window. -/
 theorem ReplayObservation.checkAt_removed_matched {schedule pending : List ReplayObservation}
     {index : Nat} {s : GameState} {events : List Event} {disclosures : List CardDisclosure}
-    {before : Option GameState} {eventsAfter : Nat → Option (List ReplayPublicEvent)}
-    {observation : ReplayObservation}
-    (ran : ReplayObservation.checkAt schedule index s events disclosures before eventsAfter = .ok pending)
+    {before : Option GameState} {history : ReplayObservationHistory} {observation : ReplayObservation}
+    (ran : ReplayObservation.checkAt schedule index s events disclosures before history = .ok pending)
     (member : observation ∈ schedule) (removed : observation ∉ pending) :
     observation.checkpoint ≤ index ∧ index ≤ observation.through?.getD observation.checkpoint ∧
-      observation.checkFacts s events disclosures before eventsAfter = .ok () := by
+      observation.checkFacts s events disclosures before history = .ok () := by
   let due (row : ReplayObservation) := decide (row.checkpoint ≤ index)
   change (
     let (eligible, later) := schedule.span due
     (eligible.filterMapM
-      (checkEligibleObservation index (fun row => row.checkFacts s events disclosures before eventsAfter))).map
+      (checkEligibleObservation index (fun row => row.checkFacts s events disclosures before history))).map
       (· ++ later)) = .ok pending at ran
   rw [span_replay] at ran
   dsimp only at ran
   cases result : (schedule.takeWhile due).filterMapM
-      (checkEligibleObservation index (fun row => row.checkFacts s events disclosures before eventsAfter)) with
+      (checkEligibleObservation index (fun row => row.checkFacts s events disclosures before history)) with
   | error error => simp [result, Except.map] at ran
   | ok unmatched =>
     simp [result, Except.map] at ran

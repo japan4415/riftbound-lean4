@@ -904,6 +904,31 @@ def check_disclosure_observations(folder: Path, command: Callable[..., str], arc
     source.write_text(json.dumps(inputs), encoding="utf-8")
     command("record", source, output, error="card disclosures did not occur")
 
+    private["onlyFor"] = {"n": 0}
+    looked_cards, public_cards = (row["facts"][0]["disclosuresInOrder"]["disclosures"]
+                                  for row in observations)
+    assert looked < revealed
+    span = {"afterCheckpoint": looked - 1, "disclosures": looked_cards + public_cards}
+    game["observations"] = [{"checkpoint": revealed, "facts": [{"disclosuresAcrossAnswers": span}]}]
+    shortened = deepcopy(inputs)
+    shortened["games"][0]["answers"] = game["answers"][:revealed - 1]
+    progress = inspect_game(folder, command, shortened, 1)
+    assert progress["checkedObservations"] == 0 and progress["pendingObservations"] == 1
+    source.write_text(json.dumps(inputs), encoding="utf-8")
+    assert json.loads(command("record", source, output)) == summary
+    assert json.loads(command("verify", output)) == summary
+    assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
+    assert json.loads(output.read_bytes())["games"][0]["checkpoints"] == archive["games"][0]["checkpoints"]
+
+    span["afterCheckpoint"] = looked
+    inspect_game(folder, command, inputs, 1, error="card disclosures did not occur")
+    span["afterCheckpoint"] = looked - 1
+    span["disclosures"] = public_cards + looked_cards
+    inspect_game(folder, command, inputs, 1, error="card disclosures did not occur")
+    span["disclosures"] = looked_cards + public_cards
+    private["onlyFor"] = {"n": 1}
+    inspect_game(folder, command, inputs, 1, error="card disclosures did not occur")
+
 
 def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: dict) -> None:
     for label, (archive, suffix, live_row) in fixtures.items():
