@@ -1,6 +1,6 @@
 import unittest
 
-from audit_atlas_replay import audit, extract_observations
+from audit_atlas_replay import audit, extract_observations, extract_shuffle_candidates
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
@@ -252,6 +252,41 @@ class AtlasReplayAuditTest(unittest.TestCase):
         board["deck"] = [None, card("unresolved", "UNKNOWN-001")]
         with self.assertRaisesRegex(ValueError, "no identified visible deck slots"):
             slices()
+
+    def test_shuffle_candidates_match_individual_copies_across_frames(self):
+        a, b = [{"id": key, "cardCode": "UNL-220"} for key in ("a", "b")]
+        c = {"id": "c", "cardCode": "OGN-001"}
+        d = {"id": "d", "cardCode": "OGN-030"}
+        before = [a, b, None, d]
+        after = [d, c, {**a, "cardCode": "OGN-013"}, None]
+        players = [{"seat": 4, "id": "player", "board": {"deck": deck}} for deck in (before, after)]
+        frames = [{"state": {"players": [player]}} for player in players]
+        replay = {"format": "riftatlas-replay", "nodes": [["o", [["frames", frames]]]], "root": {"r": 0}}
+        shuffle = {"answer": 7, "beforeFrame": 0, "afterFrame": 1, "source": 4,
+                   "zone": "mainDeck", "top": "last", "maxCandidates": 2}
+        anchors = {"seats": [{"source": 4, "target": 1}], "shuffles": [shuffle]}
+
+        def candidates():
+            return extract_shuffle_candidates(replay, anchors)
+
+        self.assertEqual(candidates(), [{"answer": 7, "cardOrder": {
+            "size": 4, "zone": {"player": {"p": {"n": 1}, "k": "mainDeck"}}, "maxCandidates": 2,
+            "source": "RiftAtlas frames 0 and 1",
+            "positions": [{"position": 1, "card": {"code": "OGN-013"}, "before": 3},
+                          {"position": 2, "card": {"code": "OGN-001"}},
+                          {"position": 3, "card": {"code": "OGN-030"}, "before": 0}],
+        }}])
+        after[2]["cardCode"] = "OGN-001"
+        with self.assertRaisesRegex(ValueError, "same source identity"):
+            candidates()
+        after[2]["cardCode"] = "OGN-013"
+        players[1]["id"] = "other"
+        with self.assertRaisesRegex(ValueError, "changes the source player"):
+            candidates()
+        players[1]["id"] = "player"
+        after.pop()
+        with self.assertRaisesRegex(ValueError, "deck slot count"):
+            candidates()
 
 
 if __name__ == "__main__":

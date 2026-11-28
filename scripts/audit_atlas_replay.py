@@ -322,6 +322,14 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
     return facts + deck_order_facts(graph, players, seats, deck_orders, codes)
 
 
+def frame_state(graph: ReplayGraph, frames: list, index: int) -> dict:
+    frame = graph.object(frames[index]) or {}
+    state = graph.object(frame.get("state"))
+    if state is None:
+        raise ValueError(f"source frame {index} has no state")
+    return state
+
+
 def extract_observations(raw: object, anchors: object) -> dict:
     graph = ReplayGraph(raw)
     frames = graph.frames()
@@ -349,10 +357,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
         if index in used_frames:
             raise ValueError(f"source frame {index} was mapped more than once")
         used_frames.add(index)
-        frame = graph.object(frames[index]) or {}
-        state = graph.object(frame.get("state"))
-        if state is None:
-            raise ValueError(f"source frame {index} has no state")
+        state = frame_state(graph, frames, index)
         try:
             facts = frame_facts(graph, state, seats, codes, rune_ids, pair.get("deckOrders", []))
         except ValueError as error:
@@ -368,19 +373,95 @@ def extract_observations(raw: object, anchors: object) -> dict:
     return {"observations": observations}
 
 
+def extract_shuffle_candidates(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    shuffles = anchors.get("shuffles")
+    if not isinstance(shuffles, list) or not shuffles:
+        raise ValueError("the alignment needs at least one shuffle")
+    codes, _ = observation_card_catalog()
+    used, table = set(), []
+
+    def read_deck(index: int, seat: int, zone: str, top: str) -> tuple[object, list]:
+        player = seat_players(graph, frame_state(graph, frames, index)).get(seat)
+        if player is None:
+            raise ValueError(f"source frame {index} is missing the mapped seat")
+        board = graph.object(player.get("board")) or {}
+        entries = zone_entries(graph, board.get(OPENING_ZONES[zone]))
+        if not entries:
+            raise ValueError(f"source frame {index} has no slots for the selected deck")
+        slots = identified_card_slots(graph, entries, codes)
+        return player.get("id"), slots if top == "first" else slots[::-1]
+
+    for shuffle in shuffles:
+        if not isinstance(shuffle, dict):
+            raise ValueError("shuffle alignments must be JSON objects")
+        answer = shuffle.get("answer")
+        if not natural(answer) or answer == 0 or answer in used:
+            raise ValueError("shuffle alignments need distinct positive answer numbers")
+        used.add(answer)
+        before_index, after_index = shuffle.get("beforeFrame"), shuffle.get("afterFrame")
+        if not all(natural(index) for index in (before_index, after_index)) or not before_index < after_index < len(frames):
+            raise ValueError(f"answer {answer} needs a beforeFrame earlier than an afterFrame within the replay")
+        source, zone, top = shuffle.get("source"), shuffle.get("zone"), shuffle.get("top")
+        if not natural(source) or source not in seats or zone not in ("mainDeck", "runeDeck"):
+            raise ValueError(f"answer {answer} needs a mapped source seat and a Main Deck or Rune Deck")
+        if top not in ("first", "last"):
+            raise ValueError(f"answer {answer} needs an explicit top of first or last")
+        max_candidates = shuffle.get("maxCandidates")
+        if "maxCandidates" in shuffle and (not natural(max_candidates) or max_candidates == 0):
+            raise ValueError(f"answer {answer} needs a positive maxCandidates")
+        left_player, before = read_deck(before_index, source, zone, top)
+        right_player, after = read_deck(after_index, source, zone, top)
+        if left_player and right_player and left_player != right_player:
+            raise ValueError(f"answer {answer} changes the source player at the mapped seat")
+        if len(before) != len(after):
+            raise ValueError(f"answer {answer} changes the deck slot count")
+        previous = {slot[1]["id"]: (position, slot[0]) for position, slot in enumerate(before) if slot is not None}
+        positions = []
+        for position, slot in enumerate(after):
+            if slot is None:
+                continue
+            code, card = slot
+            clue = {"position": position, "card": {"code": code}}
+            if card["id"] in previous:
+                origin, original_code = previous[card["id"]]
+                if original_code != code:
+                    raise ValueError(f"answer {answer} changes the card code for the same source identity")
+                clue["before"] = origin
+            positions.append(clue)
+        if not positions:
+            raise ValueError(f"answer {answer} has no identified output slots")
+        order = {"positions": positions, "size": len(before), "source": f"RiftAtlas frames {before_index} and {after_index}",
+                 "zone": {"player": {"p": {"n": seats[source]}, "k": zone}}}
+        if max_candidates is not None:
+            order["maxCandidates"] = max_candidates
+        table.append({"answer": answer, "cardOrder": order})
+    return table
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="local History & Replays JSON file")
-    parser.add_argument("--observations", type=Path, metavar="ALIGNMENT.json",
-                        help="extract observations using the given seat and checkpoint mapping")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--observations", type=Path, metavar="ALIGNMENT.json",
+                         help="extract observations using the given seat and checkpoint mapping")
+    options.add_argument("--shuffle-candidates", type=Path, metavar="ALIGNMENT.json",
+                         help="extract gap evidence from paired snapshots of a shuffled deck")
     args = parser.parse_args()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
-        if args.observations is None:
-            report = audit(raw)
-        else:
+        if args.observations is not None:
             anchors = json.loads(args.observations.read_text(encoding="utf-8"))
             report = extract_observations(raw, anchors)
+        elif args.shuffle_candidates is not None:
+            anchors = json.loads(args.shuffle_candidates.read_text(encoding="utf-8"))
+            report = extract_shuffle_candidates(raw, anchors)
+        else:
+            report = audit(raw)
     except (OSError, ValueError, RecursionError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(report, indent=2))

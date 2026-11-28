@@ -2087,6 +2087,8 @@ structure ReplayGapCardPosition where
   position : Nat
   /-- The independently recorded face at that output position. -/
   card : CardId
+  /-- The input position of this copy, when independently tracked. -/
+  before? : Option Nat := none
 deriving FromJson
 
 /-- Evidence for enumerating the possible outcomes of a missing card permutation. -/
@@ -2095,6 +2097,12 @@ structure ReplayGapCardOrder where
   positions : List ReplayGapCardPosition
   /-- The largest search to run for this branch, defaulting to 64 full permutations. -/
   maxCandidates? : Option Nat := none
+  /-- The shuffled deck, when this evidence came from paired deck snapshots. -/
+  zone? : Option Zone := none
+  /-- The number of slots in the original and reordered sequences, when independently counted. -/
+  size? : Option Nat := none
+  /-- The source label carried into any inferred answer. -/
+  source? : Option String := none
 deriving FromJson
 
 /-- How to obtain the alternatives at one missing answer. -/
@@ -2377,14 +2385,32 @@ private def ReplayGapCardOrder.candidates (order : ReplayGapCardOrder) (s : Game
     Except String (Option (List ReplayAnswer)) := do
   let some (.cardOrder pending) := ReplayChanceDecision.pending s
     | throw "no random card order is pending"
+  if let some zone := order.zone? then
+    let some (.chanceShuffle target) := s.pending.head?
+      | throw "the recorded deck shuffle is not pending"
+    unless target == zone do throw "the pending shuffle belongs to a different deck"
+  if let some size := order.size? then
+    unless size == pending.length do
+      throw s!"the recorded card order has {size} positions, but the pending order needs {pending.length}"
   let indexed ← pending.zipIdx.mapM fun (id, before) => do
     let some card := replayCardCode s id | throw "the pending card order contains an unidentified card"
     pure (⟨before, card⟩ : ReplayPositionedCard)
-  let mut remaining := indexed.map (·.card)
-  let mut count := 1
+  let mut free := indexed
+  let mut fixed := []
   for evidence in order.positions do
     unless evidence.position < indexed.length do
       throw s!"recorded output position {evidence.position} is outside the pending card order"
+    if let some before := evidence.before? then
+      let some entry := indexed[before]?
+        | throw s!"recorded input position {before} is outside the pending card order"
+      unless entry.card == evidence.card do
+        throw s!"recorded input position {before} does not hold the witnessed card code"
+      fixed := (evidence.position, entry) :: fixed
+      free := free.erase entry
+  let faceOnly := order.positions.filter (·.before?.isNone)
+  let mut remaining := free.map (·.card)
+  let mut count := 1
+  for evidence in faceOnly do
     let copies := remaining.count evidence.card
     unless copies > 0 do
       throw s!"recorded output position {evidence.position} requires an unavailable copy"
@@ -2392,11 +2418,12 @@ private def ReplayGapCardOrder.candidates (order : ReplayGapCardOrder) (s : Game
     remaining := remaining.erase evidence.card
   let possible := (List.range remaining.length).foldl (fun total index => total * (index + 1)) count
   if possible > order.limit then return none
-  let constrained := order.positions.map fun evidence => (evidence.position, some evidence.card)
-  let openSlots := (List.range indexed.length).filter (fun position => !constrained.any (·.1 == position))
+  let constrained := faceOnly.map fun evidence => (evidence.position, some evidence.card)
+  let openSlots := (List.range indexed.length).filter (fun position => !order.positions.any (·.position == position))
   let slots := constrained ++ openSlots.map (·, none)
-  return some ((ReplayGapCardOrder.permutations slots indexed []).map fun cards =>
-    .inferredChance (.cardOrderByPosition cards) "card order inferred from recorded output positions")
+  let source := order.source?.map (fun label => s!" ({label})") |>.getD ""
+  return some ((ReplayGapCardOrder.permutations slots free fixed).map fun cards =>
+    .inferredChance (.cardOrderByPosition cards) s!"card order inferred from recorded output positions{source}")
 
 private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandidates) : Except String Unit := do
   unless decide ((rows.map (·.answer)).Nodup) do throw "candidate rows must name distinct answers"
@@ -2411,6 +2438,8 @@ private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandid
         throw s!"answer {row.answer} specifies multiple ways to obtain candidates"
       unless decide (order.positions.map (·.position)).Nodup do
         throw s!"answer {row.answer} repeats a recorded output position"
+      unless decide (order.positions.filterMap (·.before?)).Nodup do
+        throw s!"answer {row.answer} repeats a recorded input position"
       unless order.limit > 0 do throw s!"answer {row.answer} needs a positive maxCandidates"
     if row.candidates.any (fun | .unknown _ => true | _ => false) then
       throw s!"answer {row.answer} has a candidate that is itself unknown"

@@ -1881,6 +1881,81 @@ def check_ordered_atlas_observations(folder: Path, command: Callable[..., str], 
     inspect_game(folder, command, blocked, 1, error="source positions must be distinct")
 
 
+def check_atlas_shuffle_candidates(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
+    inputs = deepcopy(saved["input"])
+    game = inputs["games"][0]
+    initial = view["games"][0]["steps"][0]["state"]
+    original = game["answers"][0]["observed"]["action"]["kind"]["arrange"]["order"]
+    opening_deck = initial["zones"]["p0.mainDeck"]
+    assert set(opening_deck) == {card["n"] for card in original}
+    codes = {obj: initial["new"][str(obj)]["card"] for obj in opening_deck}
+    assert len(set(codes.values())) < len(opening_deck)
+
+    def frame(ids):
+        deck = [{"id": f"source-{obj}", "cardCode": codes[obj]} for obj in reversed(ids)]
+        return {"state": {"players": [{"seat": 4, "id": "source-player", "board": {"deck": deck}}]}}
+
+    atlas, alignment, table = (folder / f"atlas-shuffle-{kind}.json" for kind in ("frames", "alignment", "gaps"))
+    frames = [frame(opening_deck), frame([entry["n"] for entry in original])]
+    atlas.write_text(json.dumps({"format": "riftatlas-replay", "root": {"r": 0},
+                                 "nodes": [["o", [["frames", frames]]]]}), encoding="utf-8")
+    alignment.write_text(json.dumps({"seats": [{"source": 4, "target": 0}], "shuffles": [
+        {"answer": 1, "beforeFrame": 0, "afterFrame": 1, "source": 4, "zone": "mainDeck",
+         "top": "last", "maxCandidates": 1},
+    ]}), encoding="utf-8")
+    [row] = json.loads(subprocess.check_output([sys.executable, "-B", ROOT / "scripts/audit_atlas_replay.py",
+                                               atlas, "--shuffle-candidates", alignment]))
+    game["answers"][0] = {"unknown": {"description": "only the paired source frames were available"}}
+    ordinary = inspect_game(folder, command, inputs, 1)
+
+    def inspect_table(entry):
+        table.write_text(json.dumps([entry]), encoding="utf-8")
+        result = inspect_game(folder, command, inputs, 1, gaps=table)
+        comparison = result.pop("gapComparison")
+        assert result == ordinary
+        return comparison
+
+    [kept] = inspect_table(row)["branches"]
+    assert kept["checkpoint"] == len(game["answers"]) and "failure" not in kept
+    [choice] = kept["choices"]
+    assert "RiftAtlas frames 0 and 1" in choice["candidate"]["inferredChance"]["evidence"]
+    positions = choice["candidate"]["inferredChance"]["outcome"]["cardOrderByPosition"]["cards"]
+    assert [opening_deck[item["before"]] for item in positions] == [item["n"] for item in original]
+    no_identity = deepcopy(row)
+    for clue in no_identity["cardOrder"]["positions"]:
+        del clue["before"]
+    [ambiguous] = inspect_table(no_identity)["branches"]
+    assert ambiguous["needsCandidatesAt"] == 1 and not ambiguous["choices"]
+    one_face_only = deepcopy(row)
+    del one_face_only["cardOrder"]["positions"][0]["before"]
+    assert inspect_table(one_face_only)["branches"] == [kept]
+
+    changed = deepcopy(row)
+    changed["cardOrder"]["zone"]["player"]["p"]["n"] = 1
+    [failed] = inspect_table(changed)["branches"]
+    assert "different deck" in failed["failure"]["message"]
+    changed = deepcopy(row)
+    changed["cardOrder"]["size"] -= 1
+    [failed] = inspect_table(changed)["branches"]
+    assert "the pending order needs" in failed["failure"]["message"]
+    changed = deepcopy(row)
+    first, second, *_ = changed["cardOrder"]["positions"]
+    first["before"] = second["before"]
+    assert "repeats a recorded input position" in inspect_table(changed)["inputError"]
+    first["before"] = len(opening_deck)
+    [failed] = inspect_table(changed)["branches"]
+    assert "recorded input position" in failed["failure"]["message"]
+
+    game["answers"][0] = choice["candidate"]
+    source, archive = (folder / f"atlas-shuffle-{kind}.json" for kind in ("input", "archive"))
+    source.write_text(json.dumps(inputs), encoding="utf-8")
+    summary = json.loads(command("record", source, archive))
+    assert not summary["exact"] and json.loads(command("verify", archive)) == summary
+    recorded = json.loads(archive.read_bytes())
+    assert [entry["checkpoints"] for entry in recorded["games"]] == [
+        entry["checkpoints"] for entry in saved["games"]]
+
+
 def check_duel_observations(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
     inputs = deepcopy(saved["input"])
     game = inputs["games"][0]
@@ -2099,6 +2174,7 @@ def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, eliminat
     check_deck_order_observations(folder, command, saved, view)
     check_atlas_observations(folder, command, saved, view)
     check_ordered_atlas_observations(folder, command, saved, view)
+    check_atlas_shuffle_candidates(folder, command, saved, view)
     check_public_events(folder, command, saved, view)
 
     group_archive = folder / "group-move-archive.json"

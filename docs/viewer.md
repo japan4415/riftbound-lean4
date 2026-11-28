@@ -173,6 +173,18 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 元の配列で伏せ札を含めた各位置が保たれている場合は、`deckOrders` の該当項目に `"partial": true` を指定できる。識別できたカードが続く区間ごとに `recordedDeckOrder` を出力し、先頭からの位置を `offset` に入れる。伏せ札、未確認のコード、識別子が重複した札も、位置の計算では1枠として数える。確認できる札が1枚もなければエラーを返す。
 
+シャッフルの直前と直後のフレームが分かり、両方の配列が同じ山札の位置を保っている場合は、`--shuffle-candidates ALIGNMENT.json` で `--compare-gaps` に渡す候補表を出力できる。札を引くなど、シャッフル後の別の処理が始まる前のフレームを使う。対応表の `shuffles` は次の形式で、`answer` はLean側の1始まりの手番号、フレーム番号は元ファイルの0始まりの位置。
+
+```json
+{
+  "seats": [{"source": 0, "target": 1}],
+  "shuffles": [{"answer": 3, "source": 0, "zone": "mainDeck", "top": "first",
+                "beforeFrame": 10, "afterFrame": 11}]
+}
+```
+
+同じ識別子とカードコードを両方のフレームで確認できる札には、シャッフル前の位置も付ける。札を追跡できない位置には、確認できたコードだけを出す。Lean側では、指定した席の山札が実際にシャッフル待ちで、枚数が一致することも検査する。
+
 ```sh
 .lake/build/bin/riftbound-replay inspect INPUT.json 2 next.json
 ```
@@ -194,6 +206,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 合法手を自動で試す欠落には `{"answer": 51, "automatic": true}` のように指定する。そこまでの手の組み合わせによって次の決定が変わるため、分岐ごとにその時点の盤面から通常の合法手や Battlefield の抽選結果を列挙する。`choices` では自動列挙した候補に `automatic` が付く。山札などの並び順や手番順の抽選では、`needsCandidatesAt` と `needsCandidatesReason` が出た分岐に対応する候補を `candidates` に記録する。ジャッジの処置も `candidates` で指定する。照合後も元の `answers` はそのまま残る。
 
 並べ替えの結果で確認できた札の位置が分かる場合は、`{"answer": 53, "cardOrder": {"positions": [{"position": 0, "card": {"code": "OGN-001"}}], "maxCandidates": 64}}` のように指定できる。`position` は並べ替え直後の列の0始まりの位置。続けてドローなどが自動処理された後の盤面を照合する場合は `observations` を使う。同じコードの札も個別の候補として数え、`maxCandidates`（既定64）以下なら条件に合う並びをすべて試す。上限を超えると、その手で `needsCandidatesReason` に理由を出す。候補は `inferredChance` として出力する。
+
+同じ札を並べ替えの前後で追跡できた場合は、各 `positions` 行に元の0始まりの位置を `before` で指定できる。`cardOrder` に `size` を指定すると枚数も照合し、`zone` を指定するとその山札がシャッフル待ちであることを照合する。
 
 どちらの比較でも、候補の `matchedObservations` には欠落箇所から先で照合できた観測の行番号と、一致した手番号が出る。`pendingObservationRows` には最後に確認できた手までに一致が確定していない行番号が出る。行番号は入力の `observations` 配列の0始まりの位置で、最初の欠落より前の一致は通常の `inspect` の結果に出る。観測の不一致で止まったときは、`failure.observation` に該当する行番号が出る。通常の `inspect --explain` でも同じ行番号を確認できる。
 
