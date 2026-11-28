@@ -123,6 +123,10 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.playAtBase _) | .prim (.playPaying _) | .prim (.playTo ..)
   | .planBanishReplay .. | .banishForReplay .. | .prim (.banishReplay ..) | .cancelBanishReplay ..
   | .banishAndReplayGroup | .orderBanishReplays ..
+  | .prim (.healAll _) | .prim (.double _) | .prim (.grantActivation ..) | .prim (.takeControl _)
+  | .prim (.activateConquer _) | .prim (.returnChampion _) | .prim (.banishWith _) | .prim (.moveAll ..)
+  | .prim (.delayUntilDeath ..) | .prim (.addEnergy _ _ none) | .preventNext _ _ .thisTurn
+  | .animateGear | .addReservedLegend | .addReservedLegendChosen _ | .addReservedLegendPicked
   | .offerNextCardPlay .. | .chooseOfferedPlay .. | .playOfferedCard .. | .afterOfferedPlay ..
   | .banishAndPlayLooked .. | .chooseLookedToPlay .. | .banishLookedForPlay ..
   | .playCard .. | .banishAndPlayCard .. | .mayPlayCard .. | .mayPlayPermanents .. | .playSelfFromTrash .. => true
@@ -164,10 +168,10 @@ mutual
 /-- A supported instruction is finite through the real observer. -/
 theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect.observedWorkSupported = true) :
     effect.ObservedFinite := by
-  cases effect <;> try (simp [Effect.observedWorkSupported] at supported; done)
+  cases effect <;> try exact Bool.noConfusion (show false = true from supported)
   case nop => exact Effect.SingleRun.nop.observed
   case prim pr =>
-    cases pr <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+    cases pr <;> try exact Bool.noConfusion (show false = true from supported)
     case lookTop count => exact (Effect.SingleRun.lookTop count).observed
     case recycleTop who => exact (Effect.SingleRun.recycleTop who).observed
     case predict amount => exact Effect.ObservedFinite.predict amount
@@ -184,6 +188,19 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case counterToHand target => exact Effect.ObservedFinite.counterToHand target
     case extraTurn who => exact .extraTurn who
     case delayUntilDamage index unit => exact .delayUntilDamage index unit
+    case delayUntilDeath sel index => exact .delayUntilDeath sel index
+    case healAll sel => exact .healAll sel
+    case double sel => exact .double sel
+    case grantActivation sel grant => exact .grantActivation sel grant
+    case takeControl sel => exact .takeControl sel
+    case activateConquer sel => exact .activateConquer sel
+    case returnChampion sel => exact .returnChampion sel
+    case banishWith sel => exact .banishWith sel
+    case moveAll side place filters dest mark => exact .moveAll side place filters dest mark
+    case addEnergy who amount link =>
+      cases link with
+      | none => exact .addEnergy who amount
+      | some _ => cases who <;> exact Bool.noConfusion (show false = true from supported)
     case setBaseMight target amount => exact Effect.ObservedFinite.setBaseMight target amount
     case returnToHand selector => exact Effect.ObservedFinite.returnToHand selector
     case banish selector => exact Effect.ObservedFinite.banish selector
@@ -206,11 +223,11 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case playUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest false
     case playReadyUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest true
     case play selector =>
-      cases selector <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+      cases selector <;> try exact Bool.noConfusion (show false = true from supported)
       case pick quantity side place filters =>
-        cases quantity <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+        cases quantity <;> try exact Bool.noConfusion (show false = true from supported)
         case one =>
-          cases place <;> try (simp [Effect.observedWorkSupported, Effect.isTriggerAdd] at supported; done)
+          cases place <;> try exact Bool.noConfusion (show false = true from supported)
           case inMainDeck => exact .playNonSpellFromDeck side filters supported
     case playPaying selector => exact .playPaying selector
     case playTo selector dest => exact .playTo selector dest
@@ -260,7 +277,7 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case forEach target body => exact .forEach (body.observedFinite_of_supported supported)
   case eachPlayer who body => exact .eachPlayer (body.observedFinite_of_supported supported)
   case doThen first body =>
-    cases first <;> try (simp [Effect.observedWorkSupported] at supported; done)
+    cases first <;> try exact Bool.noConfusion (show false = true from supported)
     case prim cost =>
       obtain ⟨headSupported, bodySupported⟩ := Bool.and_eq_true_iff.mp supported
       have finite := body.observedFinite_of_supported bodySupported
@@ -336,6 +353,13 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case cancelBanishReplay card => exact .cancelBanishReplay card
   case orderBanishReplays remaining ordered => exact .orderBanishReplays remaining ordered
   case banishAndReplayGroup => exact .banishAndReplayGroup
+  case animateGear => exact .animateGear
+  case addReservedLegend => exact .addReservedLegend
+  case addReservedLegendChosen legend => exact .addReservedLegendChosen legend
+  case addReservedLegendPicked => exact .addReservedLegendPicked
+  case preventNext sel amount duration =>
+    cases duration <;> try exact Bool.noConfusion (show false = true from supported)
+    exact .preventNextThisTurn sel amount
 termination_by structural effect
 
 /-- A supported program is finite through the real observer. -/

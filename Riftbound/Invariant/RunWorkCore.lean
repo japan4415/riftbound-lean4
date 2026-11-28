@@ -746,6 +746,18 @@ private theorem Effect.SingleRun.castInline (sel : Selector)
     · split <;> exact ⟨_, _, rfl⟩
   · exact ⟨_, _, rfl⟩
 
+private theorem onSelected_noAttach {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
+    {sel : Selector} {changeObject : GameState → ObjId → GameState × List Event}
+    {board : GameState} {events : List Event} (plain : ∀ state card, NoAttach (changeObject state card).2)
+    (applied : onSelected s p src env sel changeObject = some (board, events)) : NoAttach events := by
+  unfold onSelected at applied
+  cases evaluated : sel.eval s p src env with
+  | none => simp [evaluated] at applied
+  | some targets =>
+    simp only [evaluated, Option.map_some, Option.some.injEq] at applied
+    rw [← (Prod.mk.inj applied).2]
+    exact applyEach_noAttach _ plain s targets
+
 private theorem Effect.SingleRun.selectedPrim (pr : Prim) (selector : Selector)
     (changeObject : PlayerId → Env → GameState → ObjId → GameState × List Event)
     (direct : (Effect.prim pr).pickSel? = none)
@@ -761,13 +773,7 @@ private theorem Effect.SingleRun.selectedPrim (pr : Prim) (selector : Selector)
     exact dispatch s p src env more
   · intro s t p src env events outcome
     rw [targets] at outcome
-    unfold onSelected at outcome
-    cases selected : selector.eval s p src env with
-    | none => simp [selected] at outcome
-    | some ids =>
-      simp only [selected, Option.map_some, Option.some.injEq] at outcome
-      rw [← (Prod.mk.inj outcome).2]
-      exact applyEach_noAttach _ (plain p env) s ids
+    exact onSelected_noAttach (plain p env) outcome
 
 theorem setExhausted_noAttach (exhausted : Bool) (s : GameState) (id : ObjId) :
     NoAttach (setExhausted exhausted s id).2 := by
@@ -1140,20 +1146,216 @@ private theorem Effect.SingleRun.delayUntilDamage (index : Nat) (unit : Option S
     | none =>
       obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj applied)
       exact .nil
-    | some selector =>
-      unfold onSelected at applied
-      cases selected : selector.eval s p src env with
-      | none => simp [selected] at applied
-      | some targets =>
-        simp only [selected, Option.map_some, Option.some.injEq] at applied
-        rw [← (Prod.mk.inj applied).2]
-        exact applyEach_noAttach _ (fun _ _ => .nil) s targets
+    | some selector => exact onSelected_noAttach (fun _ _ => .nil) applied
 
 /-- A delayed damage effect records a turn note after resolving any target choice. -/
 theorem Effect.ObservedFinite.delayUntilDamage (index : Nat) (unit : Option Selector) :
     (Effect.prim (.delayUntilDamage index unit)).ObservedFinite :=
   .selectedPrimitive (.delayUntilDamage index unit) (Effect.SingleRun.delayUntilDamage index unit)
     (Effect.SingleRun.delayUntilDamage index (some (.var pickVar)) rfl)
+
+private theorem Effect.SingleRun.delayUntilDeath (sel : Selector) (index : Nat)
+    (direct : (Effect.prim (.delayUntilDeath sel index)).pickSel? = none) :
+    (Effect.prim (.delayUntilDeath sel index)).SingleRun := by
+  apply Effect.SingleRun.directPrim (.delayUntilDeath sel index)
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    simp only [applyPrim] at applied
+    obtain ⟨card, _, marked⟩ := Option.bind_eq_some_iff.mp applied
+    exact onSelected_noAttach (fun _ _ => .nil) marked
+
+/-- A delayed death trigger records its source and targets, then resumes resolution. -/
+theorem Effect.ObservedFinite.delayUntilDeath (sel : Selector) (index : Nat) :
+    (Effect.prim (.delayUntilDeath sel index)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.delayUntilDeath sel index)
+    (Effect.SingleRun.delayUntilDeath (.var pickVar) index rfl)
+
+private theorem Effect.SingleRun.healAll (sel : Selector)
+    (direct : (Effect.prim (.healAll sel)).pickSel? = none) : (Effect.prim (.healAll sel)).SingleRun := by
+  refine .selectedPrim _ sel (fun _ _ => healAllOn) direct ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro _ _ s id
+    unfold healAllOn
+    dsimp only
+    split <;> simp [NoAttach]
+
+/-- Healing all damage on the selected units also observes their heal events. -/
+theorem Effect.ObservedFinite.healAll (sel : Selector) : (Effect.prim (.healAll sel)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.healAll sel) (Effect.SingleRun.healAll (.var pickVar) rfl)
+
+private theorem Effect.SingleRun.double (sel : Selector)
+    (direct : (Effect.prim (.double sel)).pickSel? = none) : (Effect.prim (.double sel)).SingleRun := by
+  refine .selectedPrim _ sel (fun _ _ => doubleObj) direct ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro _ _ s id
+    unfold doubleObj
+    split <;> exact .nil
+
+/-- A Might doubling resolves with its target bound if a choice is required. -/
+theorem Effect.ObservedFinite.double (sel : Selector) : (Effect.prim (.double sel)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.double sel) (Effect.SingleRun.double (.var pickVar) rfl)
+
+/-- Granting a referenced activation completes before the caller proceeds. -/
+theorem Effect.ObservedFinite.grantActivation (sel : Selector) (grant : AbilityGrant) :
+    (Effect.prim (.grantActivation sel grant)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  refine Effect.SingleRun.selectedPrim _ sel (fun _ _ => grantActivationObj grant) rfl
+    ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro _ _ s id
+    unfold grantActivationObj
+    split <;> exact .nil
+
+/-- Taking control also updates the contest state of any Battlefield involved. -/
+theorem Effect.ObservedFinite.takeControl (sel : Selector) : (Effect.prim (.takeControl sel)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  refine Effect.SingleRun.selectedPrim _ sel (fun p _ => setController p) rfl ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro p _ s id
+    unfold setController
+    split <;> exact .nil
+
+/-- Triggering Conquer for the selected Units is certified through its observed events. -/
+theorem Effect.ObservedFinite.activateConquer (sel : Selector) :
+    (Effect.prim (.activateConquer sel)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  refine Effect.SingleRun.selectedPrim _ sel (fun _ _ s id => (s, [.conquerActivated id])) rfl
+    ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro
+    simp [NoAttach]
+
+private theorem Effect.SingleRun.returnChampion (sel : Selector)
+    (direct : (Effect.prim (.returnChampion sel)).pickSel? = none) :
+    (Effect.prim (.returnChampion sel)).SingleRun := by
+  refine .selectedPrim _ sel (fun p _ => Riftbound.returnChampion p) direct ?_ (fun _ _ _ _ => rfl) ?_
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro p _ s id
+    unfold Riftbound.returnChampion
+    split
+    · exact sendObj_noAttach .championZone s id
+    · exact .nil
+
+/-- Returning the chosen Champion may resolve a target pick before observing its move. -/
+theorem Effect.ObservedFinite.returnChampion (sel : Selector) :
+    (Effect.prim (.returnChampion sel)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.returnChampion sel) (Effect.SingleRun.returnChampion (.var pickVar) rfl)
+
+private theorem banishMarked_noAttach (p : PlayerId) (src : ObjId) (s : GameState) (id : ObjId) :
+    NoAttach (banishMarked p src s id).2 := by
+  have plain : NoAttach (banishObj p s id).2 :=
+    (sendObj_noAttach .banishment s id).append (banishCardEvents_noAttach p s id _)
+  unfold banishMarked
+  dsimp only
+  split <;> exact plain
+
+private theorem Effect.SingleRun.banishWith (sel : Selector)
+    (direct : (Effect.prim (.banishWith sel)).pickSel? = none) : (Effect.prim (.banishWith sel)).SingleRun := by
+  apply Effect.SingleRun.directPrim (.banishWith sel)
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    exact onSelected_noAttach (banishMarked_noAttach p src) applied
+
+/-- Banish records the particular source that Banished each selected object. -/
+theorem Effect.ObservedFinite.banishWith (sel : Selector) : (Effect.prim (.banishWith sel)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.banishWith sel) (Effect.SingleRun.banishWith (.var pickVar) rfl)
+
+private theorem sendMarked_noAttach (p : PlayerId) (src : ObjId) (mark : Bool) (zone : ZoneKind)
+    (s : GameState) (id : ObjId) : NoAttach (sendMarked p src mark zone s id).2 := by
+  unfold sendMarked
+  split
+  · exact banishMarked_noAttach p src s id
+  · split
+    · exact (sendObj_noAttach .banishment s id).append (banishCardEvents_noAttach p s id _)
+    · exact sendObj_noAttach zone s id
+
+/-- A grouped zone transfer observes the events for all cards it sent. -/
+theorem Effect.ObservedFinite.moveAll (side : Side) (place : Place) (filters : FilterList)
+    (dest : Place) (mark : Bool) : (Effect.prim (.moveAll side place filters dest mark)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+      effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    simp only [applyPrim, applyMoveAll] at applied
+    split at applied
+    · obtain rfl := (Prod.mk.inj (Option.some.inj applied)).2
+      exact applyEach_noAttach _ (sendMarked_noAttach p src mark _) s _
+    · contradiction
+
+/-- Ordinary Energy adds to each resolved player pool and resumes. -/
+theorem Effect.ObservedFinite.addEnergy (who : PlayerSel) (amount : Amount) :
+    (Effect.prim (.addEnergy who amount none)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+      effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    simp only [applyPrim, Option.bind_eq_some_iff, Option.map_eq_some_iff] at applied
+    obtain ⟨_, _, _, _, shape⟩ := applied
+    obtain rfl := (Prod.mk.inj shape).2
+    exact .nil
+
+/-- Gear animation does the trait and positioning update and returns to its Run. -/
+theorem Effect.ObservedFinite.animateGear : Effect.animateGear.ObservedFinite := by
+  apply Effect.SingleRun.observed
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, runEffect1]
+  split <;> exact ⟨_, _, rfl⟩
+
+/-- Adding the chosen Legend observes the board entry before continuing. -/
+theorem Effect.ObservedFinite.addReservedLegendChosen (legend : ObjId) :
+    (Effect.addReservedLegendChosen legend).ObservedFinite :=
+  Effect.SingleRun.observed (fun s p src _ _ =>
+    ⟨(Riftbound.addReservedLegend s p src legend).1, (Riftbound.addReservedLegend s p src legend).2, rfl⟩)
+
+/-- An answer for a reserve Legend schedules exactly the chosen entry, if any. -/
+theorem Effect.ObservedFinite.addReservedLegendPicked : Effect.addReservedLegendPicked.ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, runEffect1]
+  split
+  · rename_i legend _
+    exact ⟨.cons (.addReservedLegendChosen legend) .nil, .cons (.addReservedLegendChosen legend) .nil, rfl⟩
+  · exact ⟨.nil, .nil, rfl⟩
+
+/-- A registered Legend enters directly when unique, or the controller is asked to choose. -/
+theorem Effect.ObservedFinite.addReservedLegend : Effect.addReservedLegend.ObservedFinite := by
+  apply Effect.ObservedFinite.ofProgramOrDecision
+  intro s p src env more
+  change (∃ (ctx : Env) (program : EffectList), program.ObservedFinite ∧
+      [addReservedLegendFrame s p src env more] = [.run p src ctx (program.append more)]) ∨
+    ∃ frame tail, [addReservedLegendFrame s p src env more] = frame :: tail ∧ NonNeutralDecision (frame :: tail)
+  unfold addReservedLegendFrame
+  dsimp only
+  split
+  · split
+    · exact .inl ⟨env, .nil, .nil, rfl⟩
+    · rename_i legend _
+      exact .inl ⟨env, .cons (.addReservedLegendChosen legend) .nil,
+        .cons (.addReservedLegendChosen legend) .nil, rfl⟩
+    · exact .inr ⟨_, [], rfl, rfl⟩
+  · exact .inl ⟨env, .nil, .nil, rfl⟩
 
 private theorem counterObjTo_noAttach (destination : ZoneKind) (s : GameState) (id : ObjId) :
     NoAttach (counterObjTo destination s id).2 := by
@@ -1843,18 +2045,6 @@ private theorem Effect.ObservedFinite.plannedPrimitive (pr : Prim)
       refine ⟨[], ?_, by simp⟩
       change attachmentReplacementFrames board events ++ [.run p src env more] = _
       rw [(plain s p src env board events applied).replacementFrames]
-
-private theorem onSelected_noAttach {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
-    {sel : Selector} {changeObject : GameState → ObjId → GameState × List Event}
-    {board : GameState} {events : List Event} (plain : ∀ state card, NoAttach (changeObject state card).2)
-    (applied : onSelected s p src env sel changeObject = some (board, events)) : NoAttach events := by
-  unfold onSelected at applied
-  cases evaluated : sel.eval s p src env with
-  | none => simp [evaluated] at applied
-  | some targets =>
-    simp only [evaluated, Option.map_some, Option.some.injEq] at applied
-    rw [← (Prod.mk.inj applied).2]
-    exact applyEach_noAttach _ plain s targets
 
 private theorem Effect.ObservedFinite.playPayingDirect (selector : Selector)
     (direct : (Effect.prim (.playPaying selector)).pickSel? = none) :

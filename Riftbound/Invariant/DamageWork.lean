@@ -576,6 +576,18 @@ theorem Effect.ObservedFinite.markOn (target : Selector) (note : TurnEffect) :
     exact .withTargetPick rfl (by intro _ _ _ _ h; cases h)
       (markOn_withoutPick (.var pickVar) note rfl)
 
+/-- A turn-long prevention effect schedules its mark only for a positive amount. -/
+theorem Effect.ObservedFinite.preventNextThisTurn (target : Selector) (amount : Amount) :
+    (Effect.preventNext target amount .thisTurn).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, runEffect1]
+  split
+  · rename_i n _
+    let note := TurnEffect.preventDamage (n + 1)
+    exact ⟨.cons (.prim (.markOn target note)) .nil, .cons (.markOn target note) .nil, rfl⟩
+  · exact ⟨.nil, .nil, rfl⟩
+
 /-- Exchanging damage snapshots the two Mights and then uses the damage rules. -/
 theorem Effect.ObservedFinite.exchangeDamage (a b : Selector) :
     (Effect.prim (.exchangeDamage a b)).ObservedFinite :=

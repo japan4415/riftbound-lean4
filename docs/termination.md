@@ -388,6 +388,16 @@ Remember the Fallen では見送りと3枚までのプレイを、Drakehound Pac
 
 山札から Spell 以外を選ぶ条件では、候補が1枚に絞られたときも、そのカードを Spell として実行する経路に入らないことを示した。Chain のテストでは、ドローする Spell を実行して Trash へ移した後に、元の効果の XP 加算が行われることを照合した。[NonSpellDeckWork.lean](../Riftbound/Invariant/NonSpellDeckWork.lean) [Chain.lean](../RiftboundTest/Chain.lean)
 
+### 3bf. 戦場へのプレイと Banish 後の再プレイ
+
+戦場へのプレイは、追加費用や配置先の選択が必要なときはプレイの候補を処理し、その場で配置できるときは配置後に元の命令列へ戻る。伏せた Unit を別の戦場へプレイする選択も扱う。複数の Unit を Banish して再プレイする効果は、所有者ごとに順番を確定する。回答後は元のコントローラーに戻って残りの順番を確定し、再プレイを Chain に積む。確定できなかったカードは Banishment に戻る。[RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean) [RadianceAR.lean](../RiftboundTest/RadianceAR.lean) [RadianceAW.lean](../RiftboundTest/RadianceAW.lean)
+
+### 3bg. 登録カードの効果本体
+
+回復、支配権の変更、死亡時の処理の予約、ダメージの軽減、効果が移したカードの記録、予備の Legend の追加、Gear の Unit 化を停止証明に加えた。[RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean) [DamageWork.lean](../Riftbound/Invariant/DamageWork.lean)
+
+`RiftboundCards.db_fullProgramWorkSupported` は、登録時に `full` のカードの通常の効果本体と、選べる全モードの効果本体が検査を通ることを示す。この検査結果は装着時の置換と登録済み Spell の証明と組み合わせて使う。[登録カードの検査](../RiftboundCards/AttachmentWork.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |
