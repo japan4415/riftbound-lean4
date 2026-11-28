@@ -169,6 +169,64 @@ theorem Effect.ObservedFinite.playSelfFromTrash (cost : Cost) (exit : LimitedSpe
         by simp [runEffect, Effect.pickSel?, runEffect1, member, spell, EffectList.append, options, price]⟩
   · exact ⟨.nil, .nil, by simp [runEffect, Effect.pickSel?, runEffect1, member, EffectList.append]⟩
 
+/-- A nonempty private look offers a choice; an empty offer resumes the outer instructions. -/
+theorem Effect.ObservedFinite.banishAndPlayLooked (discount : Nat) (filters : FilterList) :
+    (Effect.banishAndPlayLooked discount filters).ObservedFinite := by
+  apply Effect.ObservedFinite.ofProgramOrDecision
+  intro s p src env more
+  cases candidates : lookedPlayCandidates s p src env discount filters effectAddPolicy with
+  | nil => exact .inl ⟨env, .nil, .nil,
+      by simp only [runEffect, Effect.pickSel?, runEffect1, candidates, EffectList.append]⟩
+  | cons first later =>
+    exact .inr ⟨.mayDo p src env (.chooseLookedToPlay discount first later) more, [],
+      by simp only [runEffect, Effect.pickSel?, runEffect1, candidates], rfl⟩
+
+/-- Accepting the private look offer opens its recorded card choice. -/
+theorem Effect.ObservedFinite.chooseLookedToPlay (discount : Nat) (first : ObjId) (later : List ObjId) :
+    (Effect.chooseLookedToPlay discount first later).ObservedFinite := by
+  intro s p src env more rest keeps wf reads pending _ _
+  exact advance_run_decision wf reads pending rfl
+
+private theorem lookedPlans_finite
+    (card : ObjId) (terms : EffectPlayTerms) (options : List (ReducedPermanentPlay × Bool)) :
+    (Effect.eitherOf (EffectList.ofList
+      (if options.any Prod.snd then
+        options.map (fun (plan, _) => Effect.fundPermanentFromEffect card terms plan [])
+      else options.map (fun (plan, _) => Effect.finishFundedPermanent card terms plan [])))).ObservedFinite := by
+  apply Effect.ObservedFinite.eitherOf
+  apply EffectList.ObservedFinite.ofList
+  intro e member
+  split at member
+  · obtain ⟨⟨plan, _⟩, _, rfl⟩ := List.mem_map.mp member
+    exact .fundPermanentFromEffect card terms plan []
+  · obtain ⟨⟨plan, _⟩, _, rfl⟩ := List.mem_map.mp member
+    exact .finishFundedPermanent card terms plan []
+
+/-- The selected looked-at card, if still present, follows the projected Banish and funding plans. -/
+theorem Effect.ObservedFinite.banishLookedForPlay (discount : Nat) :
+    (Effect.banishLookedForPlay discount).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  cases selected : env.lookup pickVar with
+  | none => exact ⟨.nil, .nil,
+      by simp only [runEffect, Effect.pickSel?, runEffect1, banishLookedStep, selected, EffectList.append]⟩
+  | some value =>
+    cases value
+    case obj card =>
+      by_cases present : (env.lookedCards.contains card && (s.zone (.player p .mainDeck)).contains card) = true
+      · let r := banishObj p s card
+        let terms : EffectPlayTerms := { price := .reduceEnergy discount, banishBeforeFunding := true }
+        let options := (banishedPlayId r.2).toList.flatMap (fun id =>
+          fundablePermanentChoices r.1 p id terms effectAddPolicy)
+        exact ⟨_, .cons (lookedPlans_finite card terms options) .nil, by
+          simp only [runEffect, Effect.pickSel?, runEffect1, banishLookedStep, selected, present, ite_true,
+            EffectList.append, options, r, terms]⟩
+      · exact ⟨.nil, .nil, by
+          simp only [runEffect, Effect.pickSel?, runEffect1, banishLookedStep, selected, ite_eq_right present,
+            EffectList.append]⟩
+    all_goals exact ⟨.nil, .nil, by
+      simp only [runEffect, Effect.pickSel?, runEffect1, banishLookedStep, selected, EffectList.append]⟩
+
 end Riftbound
 
 end

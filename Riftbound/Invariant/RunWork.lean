@@ -3,6 +3,7 @@ module
 public import Riftbound.Invariant.KillWork
 public import Riftbound.Invariant.BurnWork
 public import Riftbound.Invariant.OfferedPlayWork
+public import Riftbound.Invariant.OwnPickWork
 public import Riftbound.Invariant.EffectMovementWork
 public import Riftbound.Invariant.RecyclePaymentWork
 public import Riftbound.Invariant.DisclosureWork
@@ -92,6 +93,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.score ..) | .prim (.win _)
   | .prim (.ready _) | .prim (.exhaust _) | .prim (.buff _) | .prim (.stun _)
   | .prim (.counter _) | .prim (.counterToHand _) | .prim (.setBaseMight ..)
+  | .prim (.extraTurn _) | .prim (.delayUntilDamage ..)
   | .prim (.returnToHand _) | .prim (.banish _) | .prim (.topdeck _) | .prim (.bin _) | .prim (.castInline _)
   | .prim (.move ..) | .prim (.swapPlaces ..) | .prim (.recall ..) | .forceMoveToBattlefield ..
   | .prim (.copyAttachedFrom _) | .prim (.detach _) | .prim (.becomeCopy ..) | .prim (.kill _)
@@ -117,14 +119,16 @@ def Effect.observedWorkSupported : Effect → Bool
   | .killThenAtEnd .. => true
   | .planUnitTokenEntries .. | .fundTokenAccelerate .. | .finishUnitTokens .. | .playUnitTokensThen .. => true
   | .planPermanentPlay .. | .finishReducedPermanent .. | .finishFundedPermanent .. | .fundPermanentFromEffect ..
-  | .planBanishReplay .. | .prim (.playAtBase _)
+  | .planBanishReplay .. | .prim (.playAtBase _) | .prim (.playPaying _)
   | .offerNextCardPlay .. | .chooseOfferedPlay .. | .playOfferedCard .. | .afterOfferedPlay ..
+  | .banishAndPlayLooked .. | .chooseLookedToPlay .. | .banishLookedForPlay ..
   | .playCard .. | .banishAndPlayCard .. | .mayPlayCard .. | .mayPlayPermanents .. | .playSelfFromTrash .. => true
   | .seq program => program.observedWorkSupported
   | .eitherOf (.cons only .nil) => only.observedWorkSupported
   | .eitherOf _ => true
   | .ifThen _ yes no => yes.observedWorkSupported && no.observedWorkSupported
   | .lookAtTop _ body | .revealHand _ body | .revealDeckTops _ body => body.observedWorkSupported
+  | .pickOwn _ _ body | .pickRequired _ _ body => body.observedWorkSupported
   | .repeatN _ body | .bind _ _ body | .forEach _ body | .eachPlayer _ body => body.observedWorkSupported
   | .doThen (.prim cost) body => cost.linkedWorkSupported && body.observedWorkSupported
   | .payThen _ body _ | .paySelected _ body _ | .killThenForController _ body | .killThenIfKilled _ body
@@ -174,6 +178,8 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case stun selector => exact Effect.ObservedFinite.stun selector
     case counter target => exact Effect.ObservedFinite.counter target
     case counterToHand target => exact Effect.ObservedFinite.counterToHand target
+    case extraTurn who => exact .extraTurn who
+    case delayUntilDamage index unit => exact .delayUntilDamage index unit
     case setBaseMight target amount => exact Effect.ObservedFinite.setBaseMight target amount
     case returnToHand selector => exact Effect.ObservedFinite.returnToHand selector
     case banish selector => exact Effect.ObservedFinite.banish selector
@@ -195,6 +201,7 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case playReadyUnitToken name => exact Effect.ObservedFinite.playUnitToken name true
     case playUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest false
     case playReadyUnitTokenAt name dest => exact Effect.ObservedFinite.playUnitTokenAt name dest true
+    case playPaying selector => exact .playPaying selector
     case playAtBase selector => exact Effect.ObservedFinite.playAtBase selector
     case turnEffect effect => exact (Effect.SingleRun.turnEffect effect).observed
     case hideAt cards battlefields => exact (Effect.SingleRun.hideAt cards battlefields).observed
@@ -235,6 +242,8 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     exact .ifThen (yes.observedFinite_of_supported yesSupported) (no.observedFinite_of_supported noSupported)
   case repeatN count body => exact .repeatN (body.observedFinite_of_supported supported)
   case bind name amount body => exact .bind (body.observedFinite_of_supported supported)
+  case pickOwn place filters body => exact .pickOwn place filters (body.observedFinite_of_supported supported)
+  case pickRequired place filters body => exact .pickRequired place filters (body.observedFinite_of_supported supported)
   case forEach target body => exact .forEach (body.observedFinite_of_supported supported)
   case eachPlayer who body => exact .eachPlayer (body.observedFinite_of_supported supported)
   case doThen first body =>
@@ -302,6 +311,9 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case playOfferedCard cards remaining price baseOnly => exact .playOfferedCard cards remaining price baseOnly
   case afterOfferedPlay card cards remaining price => exact .afterOfferedPlay card cards remaining price
   case playCard selector price baseOnly => exact .playCard selector price baseOnly
+  case banishAndPlayLooked discount filters => exact .banishAndPlayLooked discount filters
+  case chooseLookedToPlay discount first later => exact .chooseLookedToPlay discount first later
+  case banishLookedForPlay discount => exact .banishLookedForPlay discount
   case banishAndPlayCard selector price => exact .banishAndPlayCard selector price
   case mayPlayCard selector price => exact .mayPlayCard selector price
   case mayPlayPermanents selector maximum price => exact .mayPlayPermanents selector maximum price
@@ -364,6 +376,37 @@ theorem advance_generatedRuns_checked {s : GameState} {keeps : List Frame → Pr
           apply advance_run_rule wf reads pending ⟨rest, rfl, by simpa only [pending, List.tail_cons] using base⟩
           exact fun _ tracks q ne => tracks.insert (fun f member => (finite f member).isResolution) inserted q ne
         exact entered.then reads (fun _ safe known tracks => advance_run_frames safe known tracks finite inserted)
+
+/-- Check the continuation generated by an answer from the seat supplying its own choice. -/
+def ownPickRunSupported (s : GameState) : Bool :=
+  match s.pending with
+  | .run _ _ _ (.cons (.collectOwnPicks _ _ _ _ body _) more) :: _ =>
+    body.observedWorkSupported && more.observedWorkSupported
+  | _ => false
+
+/-- Complete the remaining automatic selections as the original controller, then resume the Run. -/
+theorem advance_ownPickRun_checked {s : GameState} {keeps : List Frame → Prop}
+    (wf : s.WF) (reads : MightRead.database s.cards) (checked : ownPickRunSupported s = true)
+    (base : keeps s.pending.tail)
+    (inserted : ∀ stack, keeps stack → ∀ q, q ≠ [] → keeps (insertTriggers q stack)) :
+    AdvanceTo s keeps := by
+  cases stack : s.pending with
+  | nil => simp [ownPickRunSupported, stack] at checked
+  | cons frame tail =>
+    cases frame <;> try (simp [ownPickRunSupported, stack] at checked; done)
+    case run actor src env instructions =>
+      cases instructions with
+      | nil => simp [ownPickRunSupported, stack] at checked
+      | cons first more =>
+        cases first <;> try (simp [ownPickRunSupported, stack] at checked; done)
+        case collectOwnPicks controller seats place filters body capture =>
+          obtain ⟨choice, rest⟩ := Bool.and_eq_true_iff.mp
+            (show (body.observedWorkSupported && more.observedWorkSupported) = true by
+              simpa only [ownPickRunSupported, stack] using checked)
+          have resumed := advance_collectOwnPicks seats place filters (body.observedFinite_of_supported choice)
+            wf reads stack (show keeps tail by simpa only [stack, List.tail_cons] using base) inserted
+          exact resumed.then reads (fun _ safe known ⟨_, _, now, held⟩ =>
+            advance_run_program safe known now (more.observedFinite_of_supported rest) keeps held inserted)
 
 /-- Check the pending Play and the rest of its Run against the live checkpoint. -/
 def permanentPlayRunSupported (s : GameState) : Bool :=
@@ -432,7 +475,8 @@ def deferredSpellFramesSupported : List Frame → Bool
 def spellPlayRunSupported (s : GameState) : Bool :=
   spellPlayRunSupportedWith (fun frames => inlineSpellFramesSupported frames || deferredSpellFramesSupported frames) s
 
-private theorem advance_run_inlineSpell {s next : GameState} {p : PlayerId} {src : ObjId}
+/-- Resolve the generated inline Spell and Cleanup while retaining the caller's original Run. -/
+theorem advance_run_inlineSpell_prefix {s next : GameState} {p : PlayerId} {src : ObjId}
     {env : Env} {sel : Selector} {more : EffectList} {rest : List Frame} {events : List Event}
     {caster resume : PlayerId} {item resumeSource : ObjId} {spellEnv resumeEnv : Env} {body caller : EffectList}
     {keeps : List Frame → Prop}
@@ -441,9 +485,9 @@ private theorem advance_run_inlineSpell {s next : GameState} {p : PlayerId} {src
     (direct : (Effect.prim (.play sel)).pickSel? = none)
     (cast : playSpellStep s p src (env.withMight s.mightTable) sel more effectAddPolicy =
       some (next, [.run caster item spellEnv body, .cleanup, .run resume resumeSource resumeEnv caller], events))
-    (spell : body.ObservedFinite) (remaining : caller.ObservedFinite)
+    (spell : body.ObservedFinite)
     (base : keeps rest) (inserted : ∀ stack, keeps stack → ∀ q, q ≠ [] → keeps (insertTriggers q stack)) :
-    AdvanceTo s keeps := by
+    AdvanceTo s (ResolutionPrefix [.run resume resumeSource resumeEnv caller] keeps) := by
   let last := Frame.run resume resumeSource resumeEnv caller
   let first := Frame.run caster item spellEnv body
   let resumes := ResolutionPrefix [last] keeps
@@ -463,16 +507,12 @@ private theorem advance_run_inlineSpell {s next : GameState} {p : PlayerId} {src
   have afterSpell : AdvanceTo s cleans := entered.then reads (fun _ safe known held => by
     obtain ⟨_, stack, tail⟩ := held
     exact advance_run_program safe known stack spell cleans tail insertCleanup)
-  have afterCleanup : AdvanceTo s resumes := afterSpell.then reads (fun _ safe known held => by
+  exact afterSpell.then reads (fun _ safe known held => by
     obtain ⟨_, stack, tail⟩ := held
     obtain ⟨t, used, emitted, _, path, stop⟩ :=
       advance_cleanup_with_adds_prepared safe known stack resumes tail insertLast
     exact ⟨t, used, emitted, path, stop.imp_right (fun ⟨ready, wellFormed, cards, _⟩ =>
       ⟨ready, wellFormed, cards⟩)⟩)
-  exact afterCleanup.then reads (fun _ safe known held => by
-    obtain ⟨_, stack, tail⟩ := held
-    exact advance_run_program safe known stack remaining keeps tail inserted)
-
 private theorem advance_run_deferredSpell {s next : GameState} {p : PlayerId} {src : ObjId}
     {env : Env} {sel : Selector} {more : EffectList} {rest : List Frame} {events : List Event}
     {resume : PlayerId} {resumeSource : ObjId} {resumeEnv : Env} {caller : EffectList}
@@ -528,9 +568,11 @@ theorem advance_spellPlayRun_checked {s : GameState} {keeps : List Frame → Pro
               · unfold inlineSpellFramesSupported at inline
                 split at inline
                 · obtain ⟨body, caller⟩ := Bool.and_eq_true_iff.mp inline
-                  exact advance_run_inlineSpell wf reads pending noPick cast
-                    (EffectList.observedFinite_of_supported _ body) (EffectList.observedFinite_of_supported _ caller)
-                    (by simpa [pending] using base) inserted
+                  have frontier := advance_run_inlineSpell_prefix wf reads pending noPick cast
+                    (EffectList.observedFinite_of_supported _ body) (by simpa [pending] using base) inserted
+                  exact frontier.then reads (fun _ safe known ⟨_, stack, tail⟩ =>
+                    advance_run_program safe known stack (EffectList.observedFinite_of_supported _ caller)
+                      keeps tail inserted)
                 · contradiction
               · unfold deferredSpellFramesSupported at deferred
                 split at deferred

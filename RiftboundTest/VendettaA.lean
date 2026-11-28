@@ -939,9 +939,12 @@ meta def awaitCopyChoice : Nat → GameState → Option GameState
     let .chainPass actor _ :: _ := t.pending | none
     (step 100 t ⟨.player actor, .pass⟩).toOption.map Prod.fst
   let first ← pass casting >>= pass >>= pass
+  let (firstRun, _) ← applyDeclaredAction first ⟨.player p, .choose mine⟩
   let (second, firstEvents) ← (step 100 first ⟨.player p, .choose mine⟩).toOption
+  let (secondRun, _) ← applyDeclaredAction second ⟨.player q, .choose theirs⟩
   let (resolved, secondEvents) ← (step 100 second ⟨.player q, .choose theirs⟩).toOption
-  return !(legalActions first).contains ⟨.player q, .choose theirs⟩ &&
+  return ownPickRunSupported firstRun && ownPickRunSupported secondRun &&
+    !(legalActions first).contains ⟨.player q, .choose theirs⟩ &&
     !(legalActions second).contains ⟨.player q, .choose mineOther⟩ &&
     (second.obj? mineOther).isSome && (second.obj? theirsOther).isSome &&
     (resolved.obj? mine).isSome && (resolved.obj? theirs).isSome &&
@@ -3717,7 +3720,11 @@ meta def chooseEffectPlay (accept : Effect → Bool) :
   let act (t : GameState) (a : ActionKind) := (step 100 t ⟨.player p, a⟩).toOption
   let (casting, _) ← act s (.playCard spell ⟨7, [.body]⟩ [])
   let (passed, _) ← act casting .pass
-  let (looking, looked) ← (step 100 passed ⟨.player q, .pass⟩).toOption
+  let lastPass : Action := ⟨.player q, .pass⟩
+  let (opening, _) ← applyDeclaredAction passed lastPass
+  let (running, _) ← workStep opening
+  let .run _ _ _ program :: _ := running.pending | none
+  let (looking, looked) ← (step 100 passed lastPass).toOption
   let (choosing, _) ← act looking (.decide true)
   let (recycling, played) ← act choosing (.choose unit)
   let unitInPlay ← recycling.firstOf p .base "VEN-111"
@@ -3734,7 +3741,7 @@ meta def chooseEffectPlay (accept : Effect → Bool) :
   let (gearEmpower, _) ←
     (step 100 gearRecycling ⟨.chance, .arrange [unit, reaction, otherSpell, expensive]⟩).toOption
   let (gearPlayed, _) ← act gearEmpower (.decide true)
-  return looked == seen.map (.lookedAt p) &&
+  return program.observedWorkSupported && looked == seen.map (.lookedAt p) &&
     (legalFrameActions choosing).map Action.kind == [.choose unit, .choose gear] &&
     played.contains (.moved unit banished (.player p .banishment)) &&
     played.contains (.moved banished unitInPlay (.player p .base)) &&

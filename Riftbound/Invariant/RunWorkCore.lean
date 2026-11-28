@@ -1116,6 +1116,45 @@ theorem Effect.ObservedFinite.becomeCopy (targets source : Selector) :
         split <;> exact .nil
     · contradiction
 
+/-- Scheduling the selected players' extra turns resumes the current instruction list. -/
+theorem Effect.ObservedFinite.extraTurn (who : PlayerSel) :
+    (Effect.prim (.extraTurn who)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  intro s p src env more
+  simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+    effectDamageBatch?, permanentPlayEffects, applyPrim]
+  by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;>
+    cases who.resolve s p env <;> exact ⟨_, _, rfl⟩
+
+private theorem Effect.SingleRun.delayUntilDamage (index : Nat) (unit : Option Selector)
+    (direct : (Effect.prim (.delayUntilDamage index unit)).pickSel? = none) :
+    (Effect.prim (.delayUntilDamage index unit)).SingleRun := by
+  apply Effect.SingleRun.directPrim (.delayUntilDamage index unit)
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    simp only [applyPrim] at applied
+    obtain ⟨source, _, applied⟩ := Option.bind_eq_some_iff.mp applied
+    cases unit with
+    | none =>
+      obtain ⟨_, rfl⟩ := Prod.mk.inj (Option.some.inj applied)
+      exact .nil
+    | some selector =>
+      unfold onSelected at applied
+      cases selected : selector.eval s p src env with
+      | none => simp [selected] at applied
+      | some targets =>
+        simp only [selected, Option.map_some, Option.some.injEq] at applied
+        rw [← (Prod.mk.inj applied).2]
+        exact applyEach_noAttach _ (fun _ _ => .nil) s targets
+
+/-- A delayed damage effect records a turn note after resolving any target choice. -/
+theorem Effect.ObservedFinite.delayUntilDamage (index : Nat) (unit : Option Selector) :
+    (Effect.prim (.delayUntilDamage index unit)).ObservedFinite :=
+  .selectedPrimitive (.delayUntilDamage index unit) (Effect.SingleRun.delayUntilDamage index unit)
+    (Effect.SingleRun.delayUntilDamage index (some (.var pickVar)) rfl)
+
 private theorem counterObjTo_noAttach (destination : ZoneKind) (s : GameState) (id : ObjId) :
     NoAttach (counterObjTo destination s id).2 := by
   unfold counterObjTo
@@ -1706,6 +1745,118 @@ private theorem EffectList.ObservedFinite.permanentPlans (cards : List ObjId) (t
   intro e included
   obtain ⟨card, _, rfl⟩ := List.mem_map.mp included
   exact .planPermanentPlay card terms
+
+private theorem applyRune_noAttach {s : GameState} {p : PlayerId} {id : ObjId} {ability : RuneAbility}
+    {result : GameState × List Event} (applied : applyRune s p id ability = some result) :
+    NoAttach result.2 := by
+  unfold applyRune at applied
+  split at applied
+  · split at applied
+    · obtain rfl := Option.some.inj applied
+      exact .nil
+    · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp applied
+      simp [NoAttach]
+    · contradiction
+  · contradiction
+
+private theorem applyRunes_noAttach {p : PlayerId} (plan : List (ObjId × RuneAbility))
+    {s : GameState} {result : GameState × List Event} (applied : applyRunes s p plan = some result) :
+    NoAttach result.2 := by
+  induction plan generalizing s result with
+  | nil =>
+    obtain rfl := Option.some.inj applied
+    exact .nil
+  | cons first later ih =>
+    obtain ⟨id, ability⟩ := first
+    simp only [applyRunes, Option.bind_eq_some_iff, Option.map_eq_some_iff] at applied
+    obtain ⟨used, firstStep, following, laterSteps, rfl⟩ := applied
+    exact (applyRune_noAttach firstStep).append (ih laterSteps)
+
+private theorem payByRunes_noAttach {s : GameState} {p : PlayerId} {id : ObjId} {cost : Cost}
+    {unit permanent spell : Bool} {result : GameState × List Event}
+    (applied : payByRunes s p id cost unit permanent spell = some result) : NoAttach result.2 := by
+  unfold payByRunes at applied
+  split at applied
+  · obtain rfl := Option.some.inj applied
+    exact .nil
+  · split at applied
+    · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at applied
+      obtain ⟨used, done, _, _, rfl⟩ := applied
+      exact applyRunes_noAttach (result := used) _ done
+    · contradiction
+
+private theorem playFree_noAttach (p : PlayerId) (s : GameState) (card : ObjId) :
+    NoAttach (playFree p s card).2 := by
+  unfold playFree
+  split <;> (try split) <;> (try split) <;> (try split) <;> simp [NoAttach]
+
+private theorem playPaying_noAttach (p : PlayerId) (s : GameState) (card : ObjId) :
+    NoAttach (playPaying p s card).2 := by
+  unfold playPaying
+  split
+  · exact .nil
+  · split
+    · split
+      · rename_i receipt paid
+        obtain ⟨_, _, _, _, used, _⟩ := List.findSome?_eq_some_iff.mp paid
+        exact (payByRunes_noAttach used).append (playFree_noAttach p receipt.1 card)
+      · exact .nil
+    · exact playFree_noAttach p s card
+
+private theorem Effect.ObservedFinite.playPayingDirect (selector : Selector)
+    (direct : (Effect.prim (.playPaying selector)).pickSel? = none) :
+    (Effect.prim (.playPaying selector)).ObservedFinite := by
+  apply Effect.ObservedFinite.ofForks
+  intro s p src env more
+  let pr := Prim.playPaying selector
+  have run : (runEffect s p src env (.prim pr) more effectAddPolicy).2.1 =
+      match permanentPlayEffects s p src env pr with
+      | some (context, program) => [.run p src context program, .run p src env more]
+      | none => match applyPrim s p src env pr with
+        | some (board, events) => attachmentReplacementFrames board events ++ [.run p src env more]
+        | none => [.run p src env more] := by
+    simp only [runEffect, pr, direct, runEffect1, runPrimEffect, effectDamageBatch?]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;>
+      cases permanentPlayEffects s p src env (.playPaying selector) with
+      | some result => obtain ⟨_, _⟩ := result; rfl
+      | none => cases applyPrim s p src env (.playPaying selector) <;> rfl
+  rw [run]
+  cases planned : permanentPlayEffects s p src env pr with
+  | some plan =>
+    obtain ⟨context, program⟩ := plan
+    refine ⟨[.run p src context program], rfl, ?_⟩
+    intro f member
+    obtain rfl := List.mem_singleton.mp member
+    refine ⟨_, _, _, _, rfl, ?_⟩
+    unfold permanentPlayEffects at planned
+    dsimp only [pr] at planned
+    split at planned
+    · rw [← (Prod.mk.inj (Option.some.inj planned)).2]
+      exact .permanentPlans _ _
+    · contradiction
+  | none =>
+    cases applied : applyPrim s p src env pr with
+    | none => exact ⟨[], rfl, by simp⟩
+    | some result =>
+      obtain ⟨board, events⟩ := result
+      have plain : NoAttach events := by
+        change onSelected s p src env selector (playPaying p) = some (board, events) at applied
+        unfold onSelected at applied
+        cases evaluated : selector.eval s p src env with
+        | none => simp [evaluated] at applied
+        | some targets =>
+          simp only [evaluated, Option.map_some, Option.some.injEq] at applied
+          rw [← (Prod.mk.inj applied).2]
+          exact applyEach_noAttach _ (playPaying_noAttach p) s targets
+      refine ⟨[], ?_, by simp⟩
+      change attachmentReplacementFrames board events ++ [.run p src env more] = _
+      rw [plain.replacementFrames]
+
+/-- Pay-only Play follows its actual funding plans, or resumes after the immediate play. -/
+theorem Effect.ObservedFinite.playPaying (selector : Selector) :
+    (Effect.prim (.playPaying selector)).ObservedFinite :=
+  .withResolutionPick _ (.playPayingDirect selector) (.playPayingDirect (.var pickVar) rfl)
+    (fun _ _ _ _ impossible => by cases impossible)
 
 private theorem Effect.ObservedFinite.playAtBaseDirect (sel : Selector)
     (direct : (Effect.prim (.playAtBase sel)).pickSel? = none) :

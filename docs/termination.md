@@ -374,6 +374,14 @@ Burn は選ばれた席を順に処理する。山札が足りない場合は残
 
 Remember the Fallen では見送りと3枚までのプレイを、Drakehound Packmaster では公開した相手の Spell のプレイと、他方のカードの Recycle を照合した。[RadianceZ.lean](../RiftboundTest/RadianceZ.lean) [RadianceAE.lean](../RiftboundTest/RadianceAE.lean)
 
+### 3bd. 各席の選択と、閲覧したカードのプレイ
+
+各席から選択を集める効果は、候補がない席を飛ばし、候補が1枚の席ではそのカードを記録する。複数候補からの回答後も、残りの席を順に処理し、元のコントローラーの命令列へ戻る。Cataclysmic Duel で、各席が選んだ Unit を残して他の Unit を Kill するまでを照合した。[OwnPickWork.lean](../Riftbound/Invariant/OwnPickWork.lean) [VendettaA.lean](../RiftboundTest/VendettaA.lean)
+
+閲覧したカードのプレイは、選択時に山札に残っているカードについて、Banish と実際の支払いを含む候補を処理する。Wild Claw のプレイから、残りのカードを指定順に Recycle し、Empower の選択に至るまでを確認した。追加ターン、ダメージを待つ誘発、Energy を無視して Power を払うプレイも停止証明に加えた。[OfferedPlayWork.lean](../Riftbound/Invariant/OfferedPlayWork.lean) [RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean)
+
+途中で実行される Spell については、本体と Cleanup の処理を済ませ、呼び出した側の Run を保持することを証明した。この時点から元の命令列の証明を合成できる。[RunWork.lean](../Riftbound/Invariant/RunWork.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |
