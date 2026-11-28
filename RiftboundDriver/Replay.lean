@@ -134,6 +134,10 @@ inductive ReplayCardPickKind where
   | triggerRuneExhaust
   /-- Recycle a Basic Rune to fund a trigger. -/
   | triggerRuneRecycle
+  /-- Select a Basic Rune to exhaust when paying an effect movement fee. -/
+  | moveFeeRuneExhaust
+  /-- Select a Basic Rune to recycle when paying an effect movement fee. -/
+  | moveFeeRuneRecycle
 deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- A recorded location used to tell two copies of an offered card apart. -/
@@ -244,6 +248,8 @@ inductive ReplayAbilityKind where
   | add
   /-- A non-Rune Add ability selected while funding a trigger. -/
   | triggerAdd
+  /-- A non-Rune Add ability selected while paying an effect movement fee. -/
+  | moveFeeAdd
 deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- An activation transcribed using the source's code and declared objects. -/
@@ -404,6 +410,12 @@ def ReplayAnswer.resolve (answer : ReplayAnswer) (index : Nat) : Except String A
 private def replayCardCode (s : GameState) (id : ObjId) : Option CardId :=
   (s.obj? id).bind (·.kind.cardId?)
 
+private def movementFeeAdd? (s : GameState) (seat : PlayerId) (yes : Bool) : Option EffectAdd := do
+  let .eitherDo payer _ _ first other _ :: _ := s.pending | none
+  guard (seat == payer)
+  let .fundMoveFee _ _ adds false := if yes then first else other | none
+  adds.getLast?
+
 private def ReplayCardPick.fromActionWithObject? (s : GameState) (action : Action) :
     Option (ReplayCardPick × ObjId) := do
   let .player seat := action.actor | none
@@ -418,6 +430,10 @@ private def ReplayCardPick.fromActionWithObject? (s : GameState) (action : Actio
     | .runeAbility id .recycle => some (.runeRecycle, id)
     | .triggerAdd (.rune id false) => some (.triggerRuneExhaust, id)
     | .triggerAdd (.rune id true) => some (.triggerRuneRecycle, id)
+    | .decide yes => match movementFeeAdd? s seat yes with
+      | some (.rune id false) => some (.moveFeeRuneExhaust, id)
+      | some (.rune id true) => some (.moveFeeRuneRecycle, id)
+      | _ => none
     | _ => none
   let card ← replayCardCode s id
   return ({ seat, kind, card }, id)
@@ -580,6 +596,9 @@ def ReplayAbilityUse.fromAction? (s : GameState) (action : Action) : Option Repl
     return {
       seat, kind, source, ability, targets := [], payment? := some payment
       costObject? := costObject.bind reference }
+  let queuedAdd (kind : ReplayAbilityKind) : EffectAdd → Option ReplayAbilityUse
+    | .ability id ability energy power costObject => add kind id ability ⟨energy, power⟩ costObject
+    | .rune .. => none
   match action.kind with
   | .activate id ability payment targets discards playerTarget? costBanisher? costObject =>
     let source ← reference id
@@ -591,8 +610,8 @@ def ReplayAbilityUse.fromAction? (s : GameState) (action : Action) : Option Repl
       discards? := some discards, playerTarget?, costBanisher?, costObject? := costObject.bind reference
       deflectPayment? := deflect }
   | .manaAbility id ability payment costObject => add .add id ability payment costObject
-  | .triggerAdd (.ability id ability energy power costObject) =>
-    add .triggerAdd id ability ⟨energy, power⟩ costObject
+  | .triggerAdd choice => queuedAdd .triggerAdd choice
+  | .decide yes => (movementFeeAdd? s seat yes).bind (queuedAdd .moveFeeAdd)
   | _ => none
 
 private def ReplayAbilityUse.resolve (activation : ReplayAbilityUse) (s : GameState) :
@@ -607,6 +626,9 @@ private def ReplayAbilityUse.resolve (activation : ReplayAbilityUse) (s : GameSt
     fitsSourceAndPrice kind id ability payment costObject && activation.targets.isEmpty &&
       activation.discards?.all List.isEmpty && activation.playerTarget?.isNone &&
       activation.costBanisher?.isNone && activation.deflectPayment?.isNone
+  let queuedAdd (kind : ReplayAbilityKind) : EffectAdd → Bool
+    | .ability id ability energy power costObject => add kind id ability ⟨energy, power⟩ costObject
+    | .rune .. => false
   let matching := (legalFrameActions s).filter fun action =>
     action.actor == .player activation.seat && match action.kind with
     | .activate id ability payment targets discards targetPlayer costBanisher costObject =>
@@ -617,8 +639,8 @@ private def ReplayAbilityUse.resolve (activation : ReplayAbilityUse) (s : GameSt
         activation.costBanisher?.all (some · == costBanisher) &&
         activation.deflectPayment?.all (some · == s.activationDeflectSources activation.seat id ability targets payment)
     | .manaAbility id ability payment costObject => add .add id ability payment costObject
-    | .triggerAdd (.ability id ability energy power costObject) =>
-      add .triggerAdd id ability ⟨energy, power⟩ costObject
+    | .triggerAdd choice => queuedAdd .triggerAdd choice
+    | .decide yes => (movementFeeAdd? s activation.seat yes).any (queuedAdd .moveFeeAdd)
     | _ => false
   let some action := matching.head?
     | throw s!"seat {activation.seat.n} has no legal ability {activation.ability} on {activation.source.card.code} with the recorded declaration"

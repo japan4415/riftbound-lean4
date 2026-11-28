@@ -127,6 +127,60 @@ open Riftbound RiftboundDriver
       some (finalize, false) &&
     (settleChain {} 12 resolved).mightNow ally == some 4 : Option Bool).getD false
 
+private meta def findMoveFeeChoice (p : PlayerId) (wanted : GameState → Action → Bool) :
+    Nat → GameState → Option (GameState × Action)
+  | 0, _ => none
+  | n + 1, s => do
+    let .eitherDo payer _ _ first other _ :: _ := s.pending | none
+    guard (payer == p)
+    let answer (yes : Bool) : Action := ⟨.player p, .decide yes⟩
+    if let some picked := [answer true, answer false].find? (wanted s) then
+      return (s, picked)
+    let review ← match first, other with
+      | .eitherOf _, _ => some (answer true)
+      | _, .eitherOf _ => some (answer false)
+      | _, _ => none
+    let (next, _) ← (step 100 s review).toOption
+    findMoveFeeChoice p wanted n next
+
+-- Fee funding records the object selected for the movement, even though the action is a Decide.
+#guard (do
+  let s ← lab
+  let p := s.me
+  let q := s.you
+  let field := s.bf0
+  let (s, _) ← putAt (s.fund p 0 (calm := 1)) q "RAD-062" field
+  let (s, runner) ← put s q "VEN-074" .base
+  let (s, rune) ← put s p "OGN-042" .base
+  let (s, sage) ← put s p "UNL-093" .base
+  let s := (s.modObj rune (fun o => { o with runeDomain := some .calm, exhausted := false })).modObj sage
+    (fun o => { o with exhausted := false })
+  let env : Env := { slots := [.obj runner, .obj field] }
+  let move : Effect := .prim (.move (.slot 0) (.at_ (.slot 1)))
+  let (offer, _) ← (advance 100 { s with
+    pending := [.run p sage env (.cons move .nil), .priority p] } []).toOption
+  let (runes, pickRune) ← findMoveFeeChoice p
+    (fun t a => (ReplayCardPick.fromAction? t a).any (·.kind == .moveFeeRuneExhaust)) 10 offer
+  let (abilities, pickSage) ← findMoveFeeChoice p
+    (fun t a => (ReplayAbilityUse.fromAction? t a).any (·.kind == .moveFeeAdd)) 10 offer
+  let namedRune ← ReplayCardPick.fromActionAtLocation? runes pickRune
+  let namedSage ← ReplayAbilityUse.fromAction? abilities pickSage
+  let (staged, _) ← (step 100 runes pickRune).toOption
+  let confirm : Action := ⟨.player p, .decide true⟩
+  let (paid, events) ← (step 100 staged confirm).toOption
+  let runeAnswer := ReplayAnswer.observedCardPick namedRune
+  let sageAnswer := ReplayAnswer.observedAbilityUse namedSage
+  let decoded ← (Lean.fromJson? (Lean.toJson runeAnswer) : Except String ReplayAnswer).toOption
+  return namedRune.card == cid "OGN-042" && namedSage.source.card == cid "UNL-093" &&
+    (decoded.resolveAt runes 1).toOption == some (pickRune, true) &&
+    (sageAnswer.resolveAt abilities 2).toOption == some (pickSage, true) &&
+    !((ReplayAnswer.observedCardPick { namedRune with kind := .runeExhaust }).resolveAt runes 1).isOk &&
+    !((ReplayAnswer.observedAbilityUse { namedSage with ability := namedSage.ability + 1 }).resolveAt abilities 2).isOk &&
+    (ReplayCardPick.fromAction? staged confirm).isNone && staged.tired rune == some false &&
+    staged.poolOf p == s.poolOf p && (staged.obj? runner).any (·.loc.isNone) &&
+    paid.tired rune == some true && (paid.poolOf p).calm == 0 && events.contains (.movedByEffect p runner) :
+      Option Bool).getD false
+
 -- Two delayed triggers from a departed Spell can be distinguished by the damaged Units.
 #guard (do
   let s ← lab

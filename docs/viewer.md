@@ -134,6 +134,8 @@ Basic Rune は `kind` を `runeExhaust` または `runeRecycle` として、使�
 
 誘発型能力を確定するために選んだ Add も、カードコードで記録できる。Basic Rune は `observedCardPick` の `kind` に `triggerRuneExhaust` または `triggerRuneRecycle`、それ以外は `observedAbilityUse` の `kind` に `triggerAdd` を指定する。
 
+効果による移動の費用に使う Add は、Basic Rune なら `observedCardPick` の `moveFeeRuneExhaust` または `moveFeeRuneRecycle`、それ以外なら `observedAbilityUse` の `moveFeeAdd` として記録できる。選んだ Add は支払いを確定するまで実行されない。支払い候補を表示する操作と、確定や辞退の操作は、それぞれの決定点の `decide` に記録する。
+
 ジャッジが大会で選択した Constructed Bo1 の準備手順（TR 406.1.h）を記録する場合は、最初のゲームの `bo1Setup` に2席の元の登録を、`decks` にサイドボード後の登録を入れる。`answers` には各席の Battlefield の抽選、先手の決定、`"bo1Sideboard"`、Main Deck と Rune Deck のシャッフルを順に記録する。入れ替えがないときも、`"bo1Sideboard"` は準備手順の区切りになる。ビューアのログで確定前後を確認できる。
 
 Sealed や Draft のサイドボードを照合する場合は、`limitedPools` に各席が受け取ったカードの ID を、同じカードの枚数も含めて登録する。ゲームごとに選んだデッキを `games[].decks.limited.decks` に記録する。Basic Rune はプール外から持ち込める。ブランクの Battlefield は `{"code":"TKN-LimitedBlank"}` で表す。
