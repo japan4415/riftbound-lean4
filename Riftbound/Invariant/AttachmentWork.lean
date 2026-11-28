@@ -142,42 +142,206 @@ theorem advance_attachment_instruction {s : GameState} {p : PlayerId} {src : Obj
     · exact base
     · exact inserted
 
-/-- Check each instruction in a Run that can contain both attachment and ordinary work. -/
+mutual
+
+/-- Check ordinary effects and the attachment instructions justified by a database certificate.
+Sequences, conditionals and linked costs can carry that certificate into their nested effects. -/
+def Effect.attachmentWorkSupported : Effect → Bool
+  | .prim pr => pr.isAttachmentWork || (Effect.prim pr).observedWorkSupported
+  | .seq program => program.attachmentWorkSupported
+  | .ifThen _ yes no => yes.attachmentWorkSupported && no.attachmentWorkSupported
+  | .doThen (.prim pr) body =>
+    (pr.linkedCostSupported && body.attachmentWorkSupported) ||
+      (Effect.doThen (.prim pr) body).observedWorkSupported
+  | .equipWithCost .. => true
+  | effect => effect.observedWorkSupported
+termination_by structural effect => effect
+
+/-- Check each instruction in a Run under the same database certificate. -/
 def EffectList.attachmentWorkSupported : EffectList → Bool
   | .nil => true
-  | .cons effect more =>
-    let attaches := match effect with
-      | .prim pr => pr.isAttachmentWork
-      | _ => false
-    (effect.observedWorkSupported || attaches) && more.attachmentWorkSupported
+  | .cons effect more => effect.attachmentWorkSupported && more.attachmentWorkSupported
+termination_by structural program => program
 
-/-- A Run can use the database's certificate for each attachment before resuming its tail. -/
+end
+
+private abbrev Effect.AttachmentFinite (effect : Effect) :=
+  effect.ObservedFiniteWith (fun db => db.attachmentWorkSupported = true)
+
+private theorem advance_attachment_schedule {s : GameState} {p : PlayerId} {src : ObjId}
+    {env nextEnv : Env} {effect : Effect} {more program : EffectList} {rest : List Frame}
+    {keeps : List Frame → Prop} (wf : s.WF) (reads : MightRead.database s.cards)
+    (pending : s.pending = .run p src env (.cons effect more) :: rest)
+    (starts : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
+      [.run p src nextEnv program])
+    (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src program keeps) := by
+  apply advance_run_rule wf reads pending ?_ (fun _ tracked q ne => tracked.insert inserted q ne)
+  dsimp only
+  rw [starts]
+  exact ⟨nextEnv, rest, rfl, base⟩
+
+private theorem advance_attachment_body {s : GameState} {p : PlayerId} {src : ObjId}
+    {env nextEnv : Env} {effect body : Effect} {more : EffectList} {rest : List Frame}
+    {keeps : List Frame → Prop} (wf : s.WF) (reads : MightRead.database s.cards)
+    (certificate : s.cards.attachmentWorkSupported = true)
+    (pending : s.pending = .run p src env (.cons effect more) :: rest)
+    (starts : (runEffect s p src (env.withMight s.mightTable) effect more effectAddPolicy).2.1 =
+      [.run p src nextEnv (.cons body more)])
+    (finite : body.AttachmentFinite) (base : keeps rest)
+    (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) := by
+  apply (advance_attachment_schedule wf reads pending starts base inserted).thenCards reads
+  intro t safe known cards continued
+  obtain ⟨_, _, stack, tracked⟩ := continued
+  exact finite t p src _ more _ keeps safe known (cards.symm ▸ certificate) stack tracked inserted
+
+private theorem Effect.AttachmentFinite.conditional (test : Condition) {yes no : Effect}
+    (onYes : yes.AttachmentFinite) (onNo : no.AttachmentFinite) :
+    (Effect.ifThen test yes no).AttachmentFinite := by
+  intro s p src env more rest keeps wf reads certificate pending base inserted
+  let live := env.withMight s.mightTable
+  have refreshed : live.withMight s.mightTable = live := rfl
+  cases result : test.eval s p src live with
+  | none =>
+    apply advance_attachment_schedule wf reads pending (nextEnv := live) ?_ base inserted
+    simp only [runEffect, Effect.pickSel?, runEffect1, ← show live = env.withMight s.mightTable from rfl,
+      refreshed, result]
+  | some answer =>
+    have finite : (if answer then yes else no).AttachmentFinite := by cases answer <;> assumption
+    apply advance_attachment_body wf reads certificate pending (nextEnv := live) ?_ finite base inserted
+    simp only [runEffect, Effect.pickSel?, runEffect1, ← show live = env.withMight s.mightTable from rfl,
+      refreshed, result]
+
+private theorem Effect.AttachmentFinite.linkedDirect (cost : Prim) {body : Effect}
+    (supported : cost.linkedCostSupported = true)
+    (direct : (Effect.doThen (.prim cost) body).pickSel? = none) (finite : body.AttachmentFinite) :
+    (Effect.doThen (.prim cost) body).AttachmentFinite := by
+  intro s p src env more rest keeps wf reads certificate pending base inserted
+  let live := env.withMight s.mightTable
+  cases paid : (linkedAction s p src live cost).2.1 with
+  | false =>
+    apply advance_attachment_schedule wf reads pending (nextEnv := live) ?_ base inserted
+    rw [runEffect_linkedCost s p src live cost body more supported direct, paid]
+    rfl
+  | true =>
+    apply advance_attachment_body wf reads certificate pending (nextEnv := live) ?_ finite base inserted
+    rw [runEffect_linkedCost s p src live cost body more supported direct, paid]
+    rfl
+
+private theorem Effect.AttachmentFinite.linked (cost : Prim) {body : Effect}
+    (supported : cost.linkedCostSupported = true) (finite : body.AttachmentFinite) :
+    (Effect.doThen (.prim cost) body).AttachmentFinite := by
+  apply Effect.ObservedFiniteWith.withResolutionPick
+  · exact fun direct => Effect.AttachmentFinite.linkedDirect cost supported direct finite
+  · change (Effect.doThen (.prim (cost.withSel (.var pickVar))) body).AttachmentFinite
+    refine Effect.AttachmentFinite.linkedDirect _ ?_ ?_ finite
+    · cases cost <;> simp_all [Prim.linkedCostSupported, Prim.withSel]
+    · cases cost <;> simp_all [Prim.linkedCostSupported, Prim.withSel, Effect.pickSel?]
+  · intro _ _ _ _ impossible
+    cases impossible
+
+private theorem Effect.AttachmentFinite.primitive {pr : Prim} (attaches : pr.isAttachmentWork = true) :
+    (Effect.prim pr).AttachmentFinite :=
+  fun _ _ _ _ _ _ _ wf reads certificate pending base inserted =>
+    advance_attachment_instruction wf reads certificate attaches pending base inserted
+
+private theorem Effect.AttachmentFinite.equipWithCost (gear recipient : Selector) (discount : Nat) :
+    (Effect.equipWithCost gear recipient discount).AttachmentFinite := by
+  intro s p src env more rest keeps wf reads certificate pending base inserted
+  let live := env.withMight s.mightTable
+  let payment := Effect.prim (.attachPaying gear recipient discount)
+  let next := equipWithCostFrame s p src live gear recipient discount more
+  have starts : (runEffect s p src live (.equipWithCost gear recipient discount) more effectAddPolicy).2.1 =
+      [next] := rfl
+  have route : next = .run p src live more ∨ next = .run p src live (.cons payment more) ∨
+      ∃ first second, next = .eitherDo p src live first second more := by
+    dsimp only [next, equipWithCostFrame]
+    split
+    · split
+      · split
+        · exact Or.inl rfl
+        · split
+          · exact Or.inr (Or.inr ⟨_, _, rfl⟩)
+          · exact Or.inr (Or.inl rfl)
+      · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inl rfl)
+  rcases route with skipped | paid | ⟨first, second, choice⟩
+  · exact advance_attachment_schedule wf reads pending (starts.trans (congrArg (· :: []) skipped)) base inserted
+  · exact advance_attachment_body wf reads certificate pending (starts.trans (congrArg (· :: []) paid))
+      (Effect.AttachmentFinite.primitive rfl) base inserted
+  · apply advance_run_decision wf reads pending
+    change NonNeutralDecision ((runEffect s p src live (.equipWithCost gear recipient discount) more
+      effectAddPolicy).2.1 ++ rest)
+    rw [starts, choice]
+    rfl
+
+mutual
+
+private theorem Effect.attachmentFinite_of_supported (effect : Effect)
+    (supported : effect.attachmentWorkSupported = true) : effect.AttachmentFinite := by
+  cases effect <;> try (exact (Effect.observedFinite_of_supported _ supported).withDatabase _)
+  case prim pr =>
+    rcases Bool.or_eq_true_iff.mp supported with attaches | ordinary
+    · exact .primitive attaches
+    · exact (Effect.observedFinite_of_supported _ ordinary).withDatabase _
+  case ifThen test yes no =>
+    obtain ⟨positive, negative⟩ := Bool.and_eq_true_iff.mp supported
+    exact .conditional test (yes.attachmentFinite_of_supported positive) (no.attachmentFinite_of_supported negative)
+  case equipWithCost gear recipient discount => exact .equipWithCost gear recipient discount
+  case seq program =>
+    intro s p src env more rest keeps wf reads certificate pending base inserted
+    have starts : (runEffect s p src (env.withMight s.mightTable) (.seq program) more effectAddPolicy).2.1 =
+      [.run p src (env.withMight s.mightTable) (program.append more)] := rfl
+    apply (advance_attachment_schedule wf reads pending starts base inserted).thenCards reads
+    intro t safe known cards continued
+    obtain ⟨_, _, stack, tracked⟩ := continued
+    exact advance_attachment_appended program safe known (cards.symm ▸ certificate) supported stack tracked inserted
+  case doThen first body =>
+    cases first <;> try (exact (Effect.observedFinite_of_supported _ supported).withDatabase _)
+    case prim pr =>
+      rcases Bool.or_eq_true_iff.mp supported with paid | ordinary
+      · obtain ⟨cost, following⟩ := Bool.and_eq_true_iff.mp paid
+        exact .linked pr cost (body.attachmentFinite_of_supported following)
+      · exact (Effect.observedFinite_of_supported _ ordinary).withDatabase _
+termination_by structural effect
+
+private theorem advance_attachment_appended (program : EffectList)
+    {s : GameState} {p : PlayerId} {src : ObjId} {env : Env} {more : EffectList}
+    {rest : List Frame} {keeps : List Frame → Prop}
+    (wf : s.WF) (reads : MightRead.database s.cards) (certificate : s.cards.attachmentWorkSupported = true)
+    (supported : program.attachmentWorkSupported = true)
+    (pending : s.pending = .run p src env (program.append more) :: rest)
+    (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
+    AdvanceTo s (RunContinuation p src more keeps) := by
+  cases program with
+  | nil => exact .resume wf ⟨env, rest, pending, base⟩
+  | cons effect earlier =>
+    obtain ⟨first, remaining⟩ := Bool.and_eq_true_iff.mp supported
+    have step := effect.attachmentFinite_of_supported first s p src env (earlier.append more)
+      rest keeps wf reads certificate pending base inserted
+    apply step.thenCards reads
+    intro t safe known cards continued
+    obtain ⟨_, _, stack, tracked⟩ := continued
+    exact advance_attachment_appended earlier safe known (cards.symm ▸ certificate) remaining stack tracked inserted
+termination_by structural program
+
+end
+
+/-- Execute a Run with the current database's certificate and resume or yield to input. -/
 theorem advance_attachment_program {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
     {program : EffectList} {rest : List Frame} {keeps : List Frame → Prop}
-    (wf : s.WF) (reads : MightRead.database s.cards) (certified : s.cards.attachmentWorkSupported = true)
+    (wf : s.WF) (reads : MightRead.database s.cards) (certificate : s.cards.attachmentWorkSupported = true)
     (supported : program.attachmentWorkSupported = true)
     (pending : s.pending = .run p src env program :: rest)
     (base : keeps rest) (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s keeps := by
-  cases program with
-  | nil => exact advance_run_program wf reads pending .nil keeps base inserted
-  | cons effect more =>
-    obtain ⟨first, remaining⟩ := Bool.and_eq_true_iff.mp supported
-    have step : AdvanceTo s (RunContinuation p src more keeps) := by
-      rcases Bool.or_eq_true_iff.mp first with ordinary | attachment
-      · exact effect.observedFinite_of_supported ordinary s p src env more rest keeps
-          wf reads pending base inserted
-      · cases effect <;> try (cases attachment)
-        exact advance_attachment_instruction wf reads certified attachment pending base inserted
-    obtain ⟨next, used, events, path, boundary | ⟨continued, safe, cards⟩⟩ := step
-    · exact ⟨next, used, events, path, Or.inl boundary⟩
-    · obtain ⟨_, _, stack, tracked⟩ := continued
-      obtain ⟨t, later, moreEvents, continuation, ready⟩ :=
-        advance_attachment_program safe (cards.symm ▸ reads) (cards.symm ▸ certified)
-          remaining stack tracked inserted
-      exact ⟨t, used + later, events ++ moreEvents, path.append continuation,
-        ready.imp_right (fun ⟨kept, safe, known⟩ => ⟨kept, safe, known.trans cards⟩)⟩
-termination_by structural program
+  have full : s.pending = .run p src env (program.append .nil) :: rest := by
+    simpa only [EffectList.append_nil] using pending
+  apply (advance_attachment_appended program wf reads certificate supported full base inserted).then reads
+  intro t safe known continued
+  obtain ⟨_, _, stack, tracked⟩ := continued
+  exact advance_run_program safe known stack .nil keeps tracked inserted
 
 /-- Check the current Run's program with attachment instructions treated as certified work. -/
 def attachmentRunSupported (s : GameState) : Bool :=

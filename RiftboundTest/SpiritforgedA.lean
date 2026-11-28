@@ -4397,11 +4397,20 @@ meta def activateAsIs (s : GameState) (p : PlayerId) (src : ObjId) (idx : Nat)
   let (s3, u) ← put s2 s.me "OGN-051" .base
   let l ← s3.legendOf s.me
   let mine := s3.control s.me bf
-  let a ← activate mine s.me l 0 [g, u]
+  let action : Action := ⟨.player s.me, .activate l 0 ⟨0, [], none⟩ [g, u]⟩
+  let (chain, _) ← (step 100 mine action).toOption
+  let (passed, _) ← (step 100 chain ⟨.player s.me, .pass⟩).toOption
+  let last : Action := ⟨.player s.you, .pass⟩
+  let (opening, _) ← applyDeclaredAction passed last
+  let (running, _) ← workStep opening
+  let (a, events) ← (step 100 passed last).toOption
+  let (changed, skipped) ← (step 100 (passed.control s.you bf) last).toOption
   let theirs := activate (s3.control s.you bf) s.me l 0 [g, u]
   let none_ := activate s3 s.me l 0 [g, u]
   let tiredLegend := activate (mine.tire l) s.me l 0 [g, u]
-  return (a.obj? g).any (·.attached == some u) && a.tired l == some true && theirs.isNone &&
+  return attachmentRunSupported running && events.contains (.attached g u) &&
+    (changed.obj? g).any (·.attached.isNone) && !skipped.contains (.attached g u) &&
+    (a.obj? g).any (·.attached == some u) && a.tired l == some true && theirs.isNone &&
     none_.isNone && tiredLegend.isNone
 
 -- Emperor of the Sands (SFD-197): exhaust, pay 1: a Sand Soldier token, if I played an Equipment

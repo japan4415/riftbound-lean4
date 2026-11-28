@@ -52,19 +52,24 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     | _ => false)
   let (item, _) ← (step 100 queued select).toOption
   let (passed, _) ← (step 100 item ⟨.player p, .pass⟩).toOption
-  let (offer, _) ← (step 100 passed ⟨.player s.you, .pass⟩).toOption
+  let last : Action := ⟨.player s.you, .pass⟩
+  let (opening, _) ← applyDeclaredAction passed last
+  let (resolving, _) ← workStep opening
+  let (offer, _) ← (step 100 passed last).toOption
   let pay : Action := ⟨.player p, .decide true⟩
   let exhaust : Action := ⟨.player p, .decide false⟩
   let (byResources, _) ← (step 100 offer pay).toOption
   let (choosePayer, _) ← (step 100 offer exhaust).toOption
   let choose : Action := ⟨.player p, .choose payer⟩
+  let (charged, _) ← applyDeclaredAction choosePayer choose
   let (run, steps, prefixEvents) ← chainActionRunPrefix? 8 choosePayer choose
   let .run _ _ _ (.cons (.prim (.attach ..)) _) :: .finishSpell _ :: _ := run.pending
     | none
   let (byExhaust, events) ← (step 100 choosePayer choose).toOption
   let chef' ← (byExhaust.zone (.player p .base)).find? (fun id =>
     (byExhaust.cardDef? id).any (fun d => d.id.code == "SFD-092"))
-  return (chainActionRunPrefix? 8 offer pay).isSome &&
+  return attachmentRunSupported resolving && attachmentRunSupported charged &&
+    (chainActionRunPrefix? 8 offer pay).isSome &&
     steps > 0 && (chainActionRunPrefix? (steps - 1) choosePayer choose).isNone &&
     prefixEvents.contains (.exhausted payer) && !prefixEvents.contains (.attached blade chef') &&
     events.take prefixEvents.length == prefixEvents && events.contains (.attached blade chef') &&
@@ -73,21 +78,25 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     !(byResources.obj? payer).any (·.exhausted) && (byExhaust.obj? payer).any (·.exhausted) &&
     byExhaust.hasKw chef' .ganking && (byResources.poolOf p).total == 0 && (byExhaust.poolOf p).total == 0
 
--- A copied trait can be followed by a second attachment in the same Run.
+-- Nested control flow retains the certificate through a copy and a linked exhaustion cost.
 #guard radianceCase fun s => do
   let p := s.me
   let (s, spectacles) ← put s p "VEN-137" .base
   let (s, blade) ← put s p "RAD-150" .base
   let (s, wearer) ← put s p "VEN-074" .base
   let (s, model) ← put s p "RAD-011" .base
-  let env : Env := { slots := [.obj spectacles, .obj blade, .obj wearer] }
-  let program := EffectList.ofList [
-    .prim (.attach (.slot 0) (.slot 2)), .prim (.attachPaying (.slot 1) (.slot 2) 1)]
+  let env : Env := { slots := [.obj spectacles, .obj blade, .obj wearer, .obj model] }
+  let first := Effect.prim (.attach (.slot 0) (.slot 2))
+  let second := Effect.doThen (.prim (.exhaust (.slot 3))) (.prim (.attach (.slot 1) (.slot 2)))
+  let program := EffectList.cons (.seqOf [.ifThen .always first .nop, second]) .nil
   let running := { (s.fund p 0) with pending := [.run p spectacles env program, .priority p] }
   let (finished, events) ← (advance 100 running []).toOption
+  let (unpaid, skipped) ← (advance 100 (running.tire model) []).toOption
   let attached := events.filterMap (fun | .attached gear unit => some (gear, unit) | _ => none)
   return attachmentRunSupported running && !generatedRunsSupported running &&
     attached == [(spectacles, wearer), (blade, wearer)] &&
+    events.contains (.exhausted model) && !skipped.contains (.attached blade wearer) &&
+    (unpaid.obj? blade).any (·.attached.isNone) &&
     (finished.cardDef? model).any (fun copied =>
       (finished.cardDef? wearer).any (·.id == copied.id) && finished.hasKw wearer .ganking)
 

@@ -40,6 +40,19 @@ def Effect.ObservedFinite (effect : Effect) : Prop :=
     keeps rest → (∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) →
     AdvanceTo s (RunContinuation p src more keeps)
 
+/-- Observed termination under a reusable condition on the card database. -/
+def Effect.ObservedFiniteWith (effect : Effect) (admitted : CardDB → Prop) : Prop :=
+  ∀ (s : GameState) p src env more rest (keeps : List Frame → Prop),
+    s.WF → MightRead.database s.cards → admitted s.cards →
+    s.pending = .run p src env (.cons effect more) :: rest →
+    keeps rest → (∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) →
+    AdvanceTo s (RunContinuation p src more keeps)
+
+/-- An unconditional effect is finite under any database condition. -/
+theorem Effect.ObservedFinite.withDatabase {effect : Effect} (finite : effect.ObservedFinite)
+    (admitted : CardDB → Prop) : effect.ObservedFiniteWith admitted :=
+  fun s p src env more rest keeps wf reads _ => finite s p src env more rest keeps wf reads
+
 /-- Each instruction in the program is finite under actual observation. -/
 inductive EffectList.ObservedFinite : EffectList → Prop where
   /-- The program has no instructions. -/
@@ -99,9 +112,10 @@ theorem EffectList.ObservedFinite.advance_appended {program : EffectList} (finit
     obtain ⟨env, rest, stack, tracked⟩ := reached
     exact ih tWF tReads stack tracked
 
-private theorem effectList_append_nil : ∀ es : EffectList, es.append .nil = es
+/-- Appending no further instructions preserves the Run program. -/
+theorem EffectList.append_nil : ∀ es : EffectList, es.append .nil = es
   | .nil => rfl
-  | .cons e es => by simp only [EffectList.append, effectList_append_nil es]
+  | .cons e es => by simp only [EffectList.append, EffectList.append_nil es]
 
 /-- Run a certified program and remove its empty Run frame before resuming the continuation. -/
 theorem advance_run_program {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
@@ -111,7 +125,7 @@ theorem advance_run_program {s : GameState} {p : PlayerId} {src : ObjId} {env : 
     (inserted : ∀ tail, keeps tail → ∀ q, q ≠ [] → keeps (insertTriggers q tail)) :
     AdvanceTo s keeps := by
   have full : s.pending = .run p src env (program.append .nil) :: rest := by
-    simpa only [effectList_append_nil] using pending
+    simpa only [EffectList.append_nil] using pending
   apply (finite.advance_appended wf reads full base inserted).then reads
   intro t tWF tReads reached
   obtain ⟨env, tail, stack, tracked⟩ := reached
@@ -815,16 +829,17 @@ private theorem Effect.pickSel_one {effect : Effect} {selector : Selector}
         exact ⟨_, _, _, rfl⟩
       · contradiction
 
-/-- An instruction can resolve its direct or bound effect, skip, or ask about a resolution pick. -/
-theorem Effect.ObservedFinite.withResolutionPick (effect : Effect)
-    (direct : effect.pickSel? = none → effect.ObservedFinite) (bound : effect.withPick.ObservedFinite)
+/-- A resolution pick preserves the database condition for the bound effect. -/
+theorem Effect.ObservedFiniteWith.withResolutionPick (effect : Effect) {admitted : CardDB → Prop}
+    (direct : effect.pickSel? = none → effect.ObservedFiniteWith admitted)
+    (bound : effect.withPick.ObservedFiniteWith admitted)
     (automatic : ∀ side place filters body, effect ≠ .chooseObject side place filters body) :
-    effect.ObservedFinite := by
+    effect.ObservedFiniteWith admitted := by
   cases pick : effect.pickSel? with
   | none => exact direct pick
   | some selector =>
     obtain ⟨side, place, filters, rfl⟩ := Effect.pickSel_one pick
-    intro s p src env more rest keeps wf reads pending base inserted
+    intro s p src env more rest keeps wf reads valid pending base inserted
     let live := env.withMight s.mightTable
     let selected := requiredPlayCandidates s p src live effect effectAddPolicy <|>
       s.pickCandidates p src live side place filters (!effect.isLinkedCost)
@@ -884,15 +899,25 @@ theorem Effect.ObservedFinite.withResolutionPick (effect : Effect)
               ((runEffect s p src live effect more effectAddPolicy).2.1 ++ rest)
             rw [route]
             exact ⟨live.bindPick first (effect.pickIsTarget s first), rest, by simp [frames, candidates, boundProgram], base⟩
-          apply firstRun.then reads
-          intro t safe checked continued
+          apply firstRun.thenCards reads
+          intro t safe checked cards continued
           obtain ⟨chosen, tail, stack, kept⟩ := continued
-          exact bound t p src chosen more tail keeps safe checked stack kept inserted
+          exact bound t p src chosen more tail keeps safe checked (cards.symm ▸ valid) stack kept inserted
         | cons another later =>
           have waiting : NonNeutralDecision (frames ++ rest) := by simp [frames, candidates, NonNeutralDecision, Frame.isWork]
           apply advance_run_decision wf reads pending
           change NonNeutralDecision ((runEffect s p src live effect more effectAddPolicy).2.1 ++ rest)
           rwa [route]
+
+/-- An instruction can resolve its direct or bound effect, skip, or ask about a resolution pick. -/
+theorem Effect.ObservedFinite.withResolutionPick (effect : Effect)
+    (direct : effect.pickSel? = none → effect.ObservedFinite) (bound : effect.withPick.ObservedFinite)
+    (automatic : ∀ side place filters body, effect ≠ .chooseObject side place filters body) :
+    effect.ObservedFinite :=
+  fun s p src env more rest keeps wf reads =>
+    Effect.ObservedFiniteWith.withResolutionPick effect
+      (fun h => (direct h).withDatabase (fun _ => True)) (bound.withDatabase (fun _ => True))
+      automatic s p src env more rest keeps wf reads True.intro
 
 private theorem Effect.ObservedFinite.selectedPrimitive (pr : Prim)
     (direct : (Effect.prim pr).pickSel? = none → (Effect.prim pr).SingleRun)
@@ -978,17 +1003,23 @@ def Prim.linkedCostSupported : Prim → Bool
   | .banish _ | .disempower _ | .exhaust _ | .spendBuff _ => true
   | _ => false
 
+/-- Dispatch a bound linked cost and run its body only if the cost happened. -/
+theorem runEffect_linkedCost (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
+    (cost : Prim) (body : Effect) (more : EffectList)
+    (supported : cost.linkedCostSupported = true)
+    (direct : (Effect.doThen (.prim cost) body).pickSel? = none) :
+    (runEffect s p src env (.doThen (.prim cost) body) more effectAddPolicy).2.1 =
+      [.run p src env (if (linkedAction s p src env cost).2.1 then .cons body more else more)] := by
+  simp only [runEffect, direct]
+  cases cost <;> first | rfl | (simp [Prim.linkedCostSupported] at supported)
+
 private theorem Effect.ObservedFinite.linkedCostDirect (cost : Prim) {body : Effect}
     (supported : cost.linkedCostSupported = true)
     (direct : (Effect.doThen (.prim cost) body).pickSel? = none) (finite : body.ObservedFinite) :
     (Effect.doThen (.prim cost) body).ObservedFinite := by
   apply Effect.ObservedFinite.ofPrograms
   intro s p src env more
-  have runs : (runEffect s p src env (.doThen (.prim cost) body) more effectAddPolicy).2.1 =
-      [.run p src env (if (linkedAction s p src env cost).2.1 then .cons body more else more)] := by
-    simp only [runEffect, direct]
-    cases cost <;> first | rfl | (simp [Prim.linkedCostSupported] at supported)
-  rw [runs]
+  rw [runEffect_linkedCost s p src env cost body more supported direct]
   cases paid : (linkedAction s p src env cost).2.1
   · exact ⟨.nil, .nil, rfl⟩
   · exact ⟨.cons body .nil, .cons finite .nil, rfl⟩

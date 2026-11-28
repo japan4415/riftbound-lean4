@@ -352,16 +352,24 @@ theorem AdvanceTo.atDecision {s : GameState} {rest : List Frame}
   · exact ⟨t, used, events, ran, GameState.idle_of_prepared ready⟩
   · exact ⟨t, used, events, ran, resumed.symm ▸ waiting⟩
 
+/-- Compose work at a tracked continuation and retain its original card database. -/
+theorem AdvanceTo.thenCards {s : GameState} {first last : List Frame → Prop}
+    (before : AdvanceTo s first) (reads : MightRead.database s.cards)
+    (after : ∀ t : GameState, t.WF → MightRead.database t.cards → t.cards = s.cards →
+      first t.pending → AdvanceTo t last) :
+    AdvanceTo s last := by
+  obtain ⟨t, used, events, path, stop | ⟨kept, wf, cards⟩⟩ := before
+  · exact ⟨t, used, events, path, Or.inl stop⟩
+  · obtain ⟨u, later, emitted, run, done⟩ := after t wf (cards ▸ reads) cards kept
+    exact ⟨u, used + later, events ++ emitted, path.append run,
+      done.imp_right (fun ⟨lastStack, lastWF, lastCards⟩ => ⟨lastStack, lastWF, lastCards.trans cards⟩)⟩
+
 /-- Run the next segment if the first segment reached its tracked continuation. -/
 theorem AdvanceTo.then {s : GameState} {first last : List Frame → Prop}
     (before : AdvanceTo s first) (reads : MightRead.database s.cards)
     (after : ∀ t : GameState, t.WF → MightRead.database t.cards → first t.pending → AdvanceTo t last) :
-    AdvanceTo s last := by
-  obtain ⟨t, used, events, path, stop | ⟨kept, wf, cards⟩⟩ := before
-  · exact ⟨t, used, events, path, Or.inl stop⟩
-  · obtain ⟨u, later, emitted, run, done⟩ := after t wf (cards ▸ reads) kept
-    exact ⟨u, used + later, events ++ emitted, path.append run,
-      done.imp_right (fun ⟨lastStack, lastWF, lastCards⟩ => ⟨lastStack, lastWF, lastCards.trans cards⟩)⟩
+    AdvanceTo s last :=
+  before.thenCards reads (fun t wf known _ kept => after t wf known kept)
 
 /-- Dispatch a rule and its immediate Adds, keeping any ordinary trigger insertion in the
 tracked continuation. -/

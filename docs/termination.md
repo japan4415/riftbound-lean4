@@ -342,6 +342,12 @@ Combat Chef で装着費用を払った後のコピー元の選択と、Blade of
 
 同じ Run で Shady Spectacles を装着してコピーし、続いて別の Equipment を装着するケースを照合する。装着時に自身を外して付け直すテスト用の効果は、この検査で拒否する。[RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
 
+### 3ay. 入れ子の装着と代替費用
+
+装着の検査結果を、入れ子の命令列、条件分岐、コスト成立後の命令へ引き継ぐ。条件はその時点の盤面で評価し、コストが成立した場合は後続の命令に進む。装着費用の支払い方や消耗させる Unit を選ぶ必要があれば、その入力で待つ。途中で再開するときも同じカードデータベースの検査結果を使う。[AttachmentWork.lean](../Riftbound/Invariant/AttachmentWork.lean) [RunWorkCore.lean](../Riftbound/Invariant/RunWorkCore.lean)
+
+Forge of the Fluft は、Chain の解決時にも Battlefield の支配を確認する。さらに Weaponmaster の代替費用と、コピーの後で二つ目の装着に進む入れ子の命令列を照合した。[SpiritforgedA.lean](../RiftboundTest/SpiritforgedA.lean) [RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |
