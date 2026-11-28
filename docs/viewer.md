@@ -285,6 +285,8 @@ Runeを1枚Recycleして手札からカードを伏せた記録には、`--hide-
 
 欠落が複数ある場合は `--compare-gaps TABLE.json` を使う。表は `answer` と `candidates` を持つ行の配列で、`answer` には対象ゲームの `unknown` の手番号を1始まりで、`candidates` には `answers` と同じ形式の候補を入れる。候補を組み合わせて最後の記録まで照合し、後続の手や観測が食い違った組み合わせはそこで止まる。候補がない欠落に達した場合は `needsCandidatesAt` に手番号が出る。`gapComparison.branches` の各項目で、試した組み合わせと結果を確認できる。表で手番号が重複している場合や、欠落以外の手に候補を指定した場合は `gapComparison.inputError` に出る。
 
+後続の手と観測をすべて照合し、終局に達した候補には `terminal` が出る。内容は終局時のターン番号、席順の得点、勝敗。試した候補すべてが同じ終局に達した場合は `gapComparison.commonTerminal` にもその結果が出る。どの手が実際に選ばれたかは、引き続き欠落として扱う。
+
 合法手を自動で試す欠落には `{"answer": 51, "automatic": true}` のように指定する。そこまでの手の組み合わせによって次の決定が変わるため、分岐ごとにその時点の盤面から通常の合法手や Battlefield の抽選結果を列挙する。`choices` では自動列挙した候補に `automatic` が付く。山札などの並び順や手番順の抽選では、`needsCandidatesAt` と `needsCandidatesReason` が出た分岐に対応する候補を `candidates` に記録する。ジャッジの処置も `candidates` で指定する。照合後も元の `answers` はそのまま残る。
 
 並べ替えの結果で確認できた札の位置が分かる場合は、`{"answer": 53, "cardOrder": {"positions": [{"position": 0, "card": {"code": "OGN-001"}}], "maxCandidates": 64}}` のように指定できる。`position` は並べ替え直後の列の0始まりの位置。続けてドローなどが自動処理された後の盤面を照合する場合は `observations` を使う。同じコードの札も個別の候補として数え、`maxCandidates`（既定64）以下なら条件に合う並びをすべて試す。上限を超えると、その手で `needsCandidatesReason` に理由を出す。候補は `inferredChance` として出力する。

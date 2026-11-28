@@ -2370,6 +2370,16 @@ structure ReplayGapChoice where
   automatic? : Option Bool := none
 deriving ToJson
 
+/-- The final engine state of a branch that completed its answers and observation checks. -/
+structure ReplayTerminalOutcome where
+  /-- The turn on which the branch ended. -/
+  turn : Nat
+  /-- The final points in seat order. -/
+  points : List Nat
+  /-- The final result. -/
+  result : GameResult
+deriving DecidableEq, ToJson
+
 /-- A tested branch, stopped at the supplied input's end, a missing candidate, or an error. -/
 structure ReplayGapBranch where
   /-- Which alternatives this branch tried, including its failing answer if supplied. -/
@@ -2392,7 +2402,34 @@ structure ReplayGapBranch where
   needsCandidatesReason? : Option String := none
   /-- The answer or observation error that stopped this branch. -/
   failure? : Option ReplayInspectionFailure := none
+  /-- The terminal game when every supplied answer and observation was checked. -/
+  terminal? : Option ReplayTerminalOutcome := none
 deriving ToJson
+
+/-- A common terminal state only when at least one branch was tried and all reported that state. -/
+def ReplayGapBranch.terminalAgreement (branches : List ReplayGapBranch) : Option ReplayTerminalOutcome := do
+  let terminal ← branches.head?.bind (·.terminal?)
+  if branches.all (fun branch => decide (branch.terminal? = some terminal)) then
+    some terminal
+  else none
+
+/-- Terminal agreement witnesses a tried branch and the same verified outcome in every branch. -/
+theorem ReplayGapBranch.terminalAgreement_sound {branches : List ReplayGapBranch}
+    {terminal : ReplayTerminalOutcome} (agreed : terminalAgreement branches = some terminal) :
+    branches ≠ [] ∧ ∀ branch ∈ branches, branch.terminal? = some terminal := by
+  cases branches with
+  | nil => simp [terminalAgreement] at agreed
+  | cons first rest =>
+    cases firstResult : first.terminal? with
+    | none => simp [terminalAgreement, firstResult] at agreed
+    | some result =>
+      simp [terminalAgreement, firstResult] at agreed
+      obtain ⟨every, rfl⟩ := agreed
+      refine ⟨by simp, ?_⟩
+      intro branch member
+      rcases List.mem_cons.mp member with rfl | later
+      · exact firstResult
+      · exact every branch later
 
 /-- The comparison of independent candidate sets without confirming any branch. -/
 structure ReplayGapComparison where
@@ -2404,6 +2441,8 @@ structure ReplayGapComparison where
   branches : List ReplayGapBranch
   /-- A problem with the supplied candidate table. -/
   inputError? : Option String := none
+  /-- The verified terminal state agreed on by all tested branches, when one exists. -/
+  commonTerminal? : Option ReplayTerminalOutcome := none
 deriving ToJson
 
 /-- The reproducible prefix of the supplied answers, with an optional diagnostic at its end. -/
@@ -2685,19 +2724,28 @@ private def compareGapAnswers (input : GameInputs) (history : List ReplayPositio
     ReplayGapComparison :=
   let first := checkpoint + 1
   match checkGapCandidates input rows with
-  | .error error => ⟨first, input.answers.size, [], some error⟩
-  | .ok () => ⟨first, input.answers.size,
-      search (input.answers.toList.drop checkpoint) { history, observations, checkpoint }, none⟩
+  | .error error => { answer := first, through := input.answers.size, branches := [], inputError? := some error }
+  | .ok () =>
+    let branches := search (input.answers.toList.drop checkpoint) { history, observations, checkpoint }
+    { answer := first, through := input.answers.size, branches,
+      commonTerminal? := ReplayGapBranch.terminalAgreement branches }
 where
   finish (progress : ReplayGapProgress) (needs : Option Nat := none)
       (failure : Option ReplayInspectionFailure := none) (reason : Option String := none) : ReplayGapBranch :=
+    let terminal := if needs.isNone && failure.isNone && progress.observations.pending.isEmpty &&
+        progress.checkpoint == input.answers.size then do
+      let position ← progress.history.head?
+      let s := position.state
+      let result ← s.result
+      some { turn := s.turn, points := (allPlayers s.playerCount).map s.pointsOf, result : ReplayTerminalOutcome }
+    else none
     { choices := progress.choices.reverse, checkpoint := progress.checkpoint,
       checkedObservations := observations.pending.length - progress.observations.pending.length,
       pendingObservations := progress.observations.pending.length,
       matchedObservations? := progress.observations.matched?,
       pendingObservationRows? := progress.observations.pendingRows?,
       inexactAnswers? := if progress.inexact.isEmpty then none else some progress.inexact,
-      needsCandidatesAt? := needs, needsCandidatesReason? := reason, failure? := failure }
+      needsCandidatesAt? := needs, needsCandidatesReason? := reason, failure? := failure, terminal? := terminal }
   search (remaining : List ReplayAnswer) (progress : ReplayGapProgress) : List ReplayGapBranch :=
     match remaining with
     | [] => [finish progress]

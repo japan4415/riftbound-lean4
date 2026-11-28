@@ -1668,6 +1668,26 @@ def check_duel_inspection(folder: Path, command: Callable[..., str], saved: dict
     main = inspect_game(folder, command, observed, 1, "-observed")
     assert main["checkpoint"] == 2 and main["state"]["phase"] == "main"
     assert main["turnOrder"] == opening["turnOrder"] and not main["exactPrefix"] and main["inexactAnswers"] == []
+    observed["answers"].append({"unknown": {"description": "the recorded ending omits a choice"}})
+    table = folder / "observed-ending-candidates.json"
+    concede = [{"observed": {"action": {"actor": {"player": {"p": seat}}, "kind": "concede"}}}
+               for seat in opening["turnOrder"]]
+
+    def endings(candidates):
+        table.write_text(json.dumps([{"answer": 3, "candidates": candidates}]), encoding="utf-8")
+        return inspect_game(folder, command, observed, 1, "-observed", gaps=table)["gapComparison"]
+
+    different = endings(concede)
+    terminals = [branch["terminal"] for branch in different["branches"]]
+    assert [item["result"]["won"]["winners"] for item in terminals] == [[second_seat], [first_seat]]
+    assert "commonTerminal" not in different
+    alternate = {"inferred": {**concede[0]["observed"], "evidence": "the concession was inferred"}}
+    agreed = endings([concede[0], alternate])
+    assert agreed["commonTerminal"] == {"turn": 1, "points": [0, 0], "result": {"won": {"winners": [second_seat]}}}
+    assert all(branch["terminal"] == agreed["commonTerminal"] for branch in agreed["branches"])
+    observed["observations"] = [{"checkpoint": 4, "facts": [{"turn": {"number": 1}}]}]
+    [unchecked] = endings(concede[:1])["branches"]
+    assert unchecked["pendingObservations"] == 1 and "terminal" not in unchecked
     opening["turnOrder"] = [first_seat, first_seat]
     inspect_game(folder, command, observed, 1, "-observed", error="requires the recorded order of both seats")
     first_answers = first["answers"]
