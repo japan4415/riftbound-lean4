@@ -221,6 +221,38 @@ class AtlasReplayAuditTest(unittest.TestCase):
         [row] = extract_observations(replay, single)["observations"]
         self.assertEqual(row["order"], {"stream": "second recording", "position": 2})
 
+    def test_partial_deck_order_keeps_masked_positions_in_both_directions(self):
+        def card(identity, code="OGN-001", **face):
+            return {"id": identity, "cardCode": code, **face}
+
+        board = {"deck": [None, card("a", "UNL-220"), card("b"), card("c", hidden=True),
+                          card("duplicate"), card("duplicate"), card("unresolved", "UNKNOWN-001"),
+                          card("e", "OGN-030"), None]}
+        frame = {"state": {"players": [{"seat": 4, "board": board}]}}
+        replay = {"format": "riftatlas-replay", "nodes": [["o", [["frames", [frame]]]]], "root": {"r": 0}}
+        request = {"source": 4, "zone": "mainDeck", "top": "first", "partial": True}
+        alignment = {"seats": [{"source": 4, "target": 1}],
+                     "frames": [{"frame": 0, "checkpoint": 7, "deckOrders": [request]}]}
+
+        def slices():
+            facts = extract_observations(replay, alignment)["observations"][0]["facts"]
+            self.assertTrue(all("recordedDeckOrder" in fact for fact in facts))
+            rows = [fact["recordedDeckOrder"] for fact in facts]
+            self.assertTrue(all(row["zone"] == {"player": {"p": {"n": 1}, "k": "mainDeck"}}
+                                for row in rows))
+            return [(row["offset"], [card["code"] for card in row["cards"]]) for row in rows]
+
+        self.assertEqual(slices(), [(1, ["OGN-013", "OGN-001"]), (7, ["OGN-030"])])
+        request["top"] = "last"
+        self.assertEqual(slices(), [(1, ["OGN-030"]), (6, ["OGN-001", "OGN-013"])])
+        request["partial"] = 1
+        with self.assertRaisesRegex(ValueError, "partial flag must be a boolean"):
+            slices()
+        request["partial"] = True
+        board["deck"] = [None, card("unresolved", "UNKNOWN-001")]
+        with self.assertRaisesRegex(ValueError, "no identified visible deck slots"):
+            slices()
+
 
 if __name__ == "__main__":
     unittest.main()

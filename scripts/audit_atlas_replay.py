@@ -207,8 +207,8 @@ def observation_card_catalog() -> tuple[dict[str, str], set[str]]:
     return {code: next(iter(ids)) for code, ids in aliases.items() if len(ids) == 1}, runes
 
 
-def identified_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
-    """Read independently identified, unmasked card faces in source order."""
+def identified_card_slots(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict] | None]:
+    """Keep the source slot of each independently identified, unmasked card face."""
     cards = [graph.object(entry) or {} for entry in entries]
     ids = Counter(card["id"] for card in cards if isinstance(card.get("id"), str))
     found = []
@@ -217,7 +217,13 @@ def identified_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -
         if (isinstance(identity, str) and identity and not identity.startswith("__") and ids[identity] == 1
                 and card.get("hidden", False) is False and isinstance(code, str) and code in codes):
             found.append((codes[code], card))
+        else:
+            found.append(None)
     return found
+
+
+def identified_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
+    return [slot for slot in identified_card_slots(graph, entries, codes) if slot is not None]
 
 
 def mapped_player_ids(players: dict[int, dict], seats: dict[int, int]) -> dict[str, int]:
@@ -244,16 +250,33 @@ def deck_order_facts(graph: ReplayGraph, players: dict[int, dict], seats: dict[i
         if key in used:
             raise ValueError("a deck order was requested more than once for the same source seat and zone")
         used.add(key)
+        partial = request.get("partial", False)
+        if type(partial) is not bool:
+            raise ValueError("a deck order's partial flag must be a boolean")
         board = graph.object(players[source].get("board")) or {}
         entries = zone_entries(graph, board.get(OPENING_ZONES[zone]))
-        seen = identified_cards(graph, entries or [], codes)
-        if not entries or len(seen) != len(entries):
+        slots = identified_card_slots(graph, entries or [], codes)
+        ordered = slots if top == "first" else slots[::-1]
+        slices: list[tuple[int | None, list[str]]]
+        if partial:
+            segments: list[tuple[int, list[str]]] = []
+            for position, slot in enumerate(ordered):
+                if slot is None:
+                    continue
+                if not segments or segments[-1][0] + len(segments[-1][1]) != position:
+                    segments.append((position, []))
+                segments[-1][1].append(slot[0])
+            if not segments:
+                raise ValueError(f"source seat {source} {zone} has no identified visible deck slots")
+            slices = list(segments)
+        elif not ordered or any(slot is None for slot in ordered):
             raise ValueError(f"source seat {source} {zone} has no fully identified visible deck order")
-        ordered = seen if top == "first" else reversed(seen)
-        facts.append({"recordedDeckOrder": {
+        else:
+            slices = [(None, [slot[0] for slot in ordered if slot is not None])]
+        facts.extend({"recordedDeckOrder": {
             "zone": {"player": {"p": {"n": seats[source]}, "k": zone}},
-            "cards": [{"code": code} for code, _ in ordered], "offset": None,
-        }})
+            "cards": [{"code": code} for code in cards], "offset": offset,
+        }} for offset, cards in slices)
     return facts
 
 

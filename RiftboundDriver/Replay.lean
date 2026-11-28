@@ -2081,6 +2081,22 @@ structure ReplayNextComparison where
   needsCandidates? : Option String := none
 deriving ToJson
 
+/-- A card face recorded at a position in the output of a random permutation. -/
+structure ReplayGapCardPosition where
+  /-- Zero-based index in the reordered sequence. -/
+  position : Nat
+  /-- The independently recorded face at that output position. -/
+  card : CardId
+deriving FromJson
+
+/-- Evidence for enumerating the possible outcomes of a missing card permutation. -/
+structure ReplayGapCardOrder where
+  /-- The output slots whose faces were recorded. -/
+  positions : List ReplayGapCardPosition
+  /-- The largest search to run for this branch, defaulting to 64 full permutations. -/
+  maxCandidates? : Option Nat := none
+deriving FromJson
+
 /-- How to obtain the alternatives at one missing answer. -/
 structure ReplayGapCandidates where
   /-- The 1-based number of the `unknown` answer in the game. -/
@@ -2089,15 +2105,18 @@ structure ReplayGapCandidates where
   candidates : List ReplayAnswer := []
   /-- Enumerate ordinary legal answers in the position this branch actually reached. -/
   automatic? : Option Bool := none
+  /-- Enumerate random card permutations that agree with the stated output positions. -/
+  cardOrder? : Option ReplayGapCardOrder := none
 
 instance : FromJson ReplayGapCandidates where
   fromJson? value := do
     let answer ← value.getObjValAs? Nat "answer"
     let automatic ← fromJson? (value.getObjValD "automatic")
+    let cardOrder : Option ReplayGapCardOrder ← fromJson? (value.getObjValD "cardOrder")
     let candidates ← match value.getObjVal? "candidates" with
       | .ok supplied => fromJson? supplied
-      | .error missing => if automatic == some true then .ok [] else .error missing
-    return ⟨answer, candidates, automatic⟩
+      | .error missing => if automatic == some true || cardOrder.isSome then .ok [] else .error missing
+    return ⟨answer, candidates, automatic, cardOrder⟩
 
 /-- One answer used to test a branch with multiple missing answers. -/
 structure ReplayGapChoice where
@@ -2318,6 +2337,67 @@ private structure ReplayGapProgress where
   choices : List ReplayGapChoice := []
   inexact : Array ReplayUncertainAnswer := #[]
 
+private def ReplayGapCardOrder.limit (order : ReplayGapCardOrder) : Nat :=
+  order.maxCandidates?.getD 64
+
+private def ReplayGapCardOrder.permutations (slots : List (Nat × Option CardId))
+    (remaining : List ReplayPositionedCard) (placed : List (Nat × ReplayPositionedCard)) :
+    List (List ReplayPositionedCard) :=
+  match slots with
+  | [] => [(placed.mergeSort (fun a b => a.1 <= b.1)).map Prod.snd]
+  | (position, face) :: later =>
+    (remaining.filter (fun entry => face.all (· == entry.card))).flatMap fun entry =>
+      permutations later (remaining.erase entry) ((position, entry) :: placed)
+
+private theorem ReplayGapCardOrder.permutations_preserve
+    {slots : List (Nat × Option CardId)} {remaining : List ReplayPositionedCard}
+    {placed : List (Nat × ReplayPositionedCard)} {result : List ReplayPositionedCard}
+    (size : slots.length = remaining.length)
+    (generated : result ∈ permutations slots remaining placed) :
+    result.Perm (remaining ++ placed.map Prod.snd) := by
+  induction slots generalizing remaining placed with
+  | nil =>
+    have empty := List.eq_nil_of_length_eq_zero size.symm
+    simp only [permutations, List.mem_singleton] at generated
+    rw [generated, empty, List.nil_append]
+    exact (List.mergeSort_perm _ _).map Prod.snd
+  | cons slot later ih =>
+    obtain ⟨position, face⟩ := slot
+    simp only [permutations, List.mem_flatMap, List.mem_filter] at generated
+    obtain ⟨entry, ⟨present, _⟩, generated⟩ := generated
+    have erasedLength := List.length_erase_of_mem present
+    have laterSize : later.length = (remaining.erase entry).length := by
+      simp only [List.length_cons] at size
+      omega
+    exact (ih laterSize generated).trans
+      (List.perm_middle.trans ((List.perm_cons_erase present).symm.append_right _))
+
+/-- Build every compatible permutation within the declared limit, preserving separate copies. -/
+private def ReplayGapCardOrder.candidates (order : ReplayGapCardOrder) (s : GameState) :
+    Except String (Option (List ReplayAnswer)) := do
+  let some (.cardOrder pending) := ReplayChanceDecision.pending s
+    | throw "no random card order is pending"
+  let indexed ← pending.zipIdx.mapM fun (id, before) => do
+    let some card := replayCardCode s id | throw "the pending card order contains an unidentified card"
+    pure (⟨before, card⟩ : ReplayPositionedCard)
+  let mut remaining := indexed.map (·.card)
+  let mut count := 1
+  for evidence in order.positions do
+    unless evidence.position < indexed.length do
+      throw s!"recorded output position {evidence.position} is outside the pending card order"
+    let copies := remaining.count evidence.card
+    unless copies > 0 do
+      throw s!"recorded output position {evidence.position} requires an unavailable copy"
+    count := count * copies
+    remaining := remaining.erase evidence.card
+  let possible := (List.range remaining.length).foldl (fun total index => total * (index + 1)) count
+  if possible > order.limit then return none
+  let constrained := order.positions.map fun evidence => (evidence.position, some evidence.card)
+  let openSlots := (List.range indexed.length).filter (fun position => !constrained.any (·.1 == position))
+  let slots := constrained ++ openSlots.map (·, none)
+  return some ((ReplayGapCardOrder.permutations slots indexed []).map fun cards =>
+    .inferredChance (.cardOrderByPosition cards) "card order inferred from recorded output positions")
+
 private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandidates) : Except String Unit := do
   unless decide ((rows.map (·.answer)).Nodup) do throw "candidate rows must name distinct answers"
   for row in rows do
@@ -2326,6 +2406,12 @@ private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandid
       | throw s!"answer {row.answer} is not a missing answer in this game"
     if row.automatic?.getD false && !row.candidates.isEmpty then
       throw s!"answer {row.answer} specifies both automatic and supplied candidates"
+    if let some order := row.cardOrder? then
+      if row.automatic?.getD false || !row.candidates.isEmpty then
+        throw s!"answer {row.answer} specifies multiple ways to obtain candidates"
+      unless decide (order.positions.map (·.position)).Nodup do
+        throw s!"answer {row.answer} repeats a recorded output position"
+      unless order.limit > 0 do throw s!"answer {row.answer} needs a positive maxCandidates"
     if row.candidates.any (fun | .unknown _ => true | _ => false) then
       throw s!"answer {row.answer} has a candidate that is itself unknown"
 
@@ -2367,15 +2453,25 @@ where
         let tryCandidates (candidates : List ReplayAnswer) (automatic : Option Bool := none) :=
           candidates.flatMap fun candidate => proceed candidate (some ⟨index, candidate, automatic⟩)
         let waiting (reason : Option String := none) := [finish progress (needs := some index) (reason := reason)]
+        let failed (message : String) :=
+          [finish progress (failure := some ⟨index, .answer, s!"answer {index}: {message}", none⟩)]
         match rows.find? (·.answer == index) with
         | none => waiting
         | some row =>
-          if row.automatic?.getD false then
+          if let some order := row.cardOrder? then
+            match progress.history.head? with
+            | none => waiting (some "the initial checkpoint is missing")
+            | some position =>
+              match order.candidates position.state with
+              | .error reason => failed reason
+              | .ok none => waiting (some s!"recorded positions leave more than {order.limit} possible card orders")
+              | .ok (some candidates) => tryCandidates candidates (some true)
+          else if row.automatic?.getD false then
             match progress.history.head? with
             | none => waiting (some "the initial checkpoint is missing")
             | some position =>
               if position.state.result.isSome then
-                [finish progress (failure := some ⟨index, .answer, s!"answer {index}: the game has already ended", none⟩)]
+                failed "the game has already ended"
               else
                 match automaticNextCandidates input position.state with
                 | .error reason => waiting (some reason)

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from copy import deepcopy
+from itertools import permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1157,6 +1158,50 @@ def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dic
     ended = [branch for branch in branches if "game has already ended" in branch.get("failure", {}).get("message", "")]
     assert ended and all(branch["failure"]["answer"] >= revealed for branch in ended)
 
+    recycle_source = deepcopy(archive["input"])
+    recycle_game = recycle_source["games"][0]
+    number = revealed + 1
+    seen = recycle_game["answers"][number - 1]["observed"]["action"]["kind"]["arrange"]["order"]
+    recycle_game["answers"][number - 1] = gap
+    decision = inspect_game(folder, command, recycle_source, 1)["decision"]
+    assert decision["kind"] == "cardOrder"
+    pending = decision["cards"]
+    assert len(pending) == 3
+    top = next(row["card"] for row in pending if row["object"] == seen[0])
+    hints = [{"position": 0, "card": top}]
+    rows = [{"answer": number, "cardOrder": {"positions": hints}}]
+    compatible = {tuple(entry["position"] for entry in order) for order in permutations(pending)
+                  if order[0]["card"] == top}
+    branches = compare(recycle_source, rows)["branches"]
+    reported = []
+    for branch in branches:
+        [selected] = branch["choices"]
+        assert selected["automatic"] and selected["answer"] == number
+        selection = selected["candidate"]["inferredChance"]
+        [uncertain] = branch["inexactAnswers"]
+        assert uncertain == {"answer": number, "evidence": selection["evidence"]}
+        cards = selection["outcome"]["cardOrderByPosition"]["cards"]
+        assert [entry["card"] for entry in cards] == [pending[entry["before"]]["card"] for entry in cards]
+        reported.append(tuple(entry["before"] for entry in cards))
+    assert len(reported) == len(compatible) > 1 and set(reported) == compatible
+    original = tuple(next(row["position"] for row in pending if row["object"] == id) for id in seen)
+    kept = branches[reported.index(original)]
+    assert kept["checkpoint"] == len(recycle_game["answers"]) and "failure" not in kept
+    rows[0]["cardOrder"]["maxCandidates"] = len(compatible)
+    assert compare(recycle_source, rows)["branches"] == branches
+    rows[0]["cardOrder"]["maxCandidates"] -= 1
+    [waiting] = compare(recycle_source, rows)["branches"]
+    assert waiting["checkpoint"] == number - 1 and not waiting["choices"]
+    assert waiting["needsCandidatesAt"] == number and "possible card orders" in waiting["needsCandidatesReason"]
+    hints.append({"position": 0, "card": top})
+    assert "repeats a recorded output position" in compare(recycle_source, rows)["inputError"]
+    hints[-1]["position"] = len(pending)
+    [failed] = compare(recycle_source, rows)["branches"]
+    assert "outside the pending card order" in failed["failure"]["message"] and not failed["choices"]
+    hints[:] = [{"position": position, "card": top} for position in range(len(pending))]
+    [failed] = compare(recycle_source, rows)["branches"]
+    assert "requires an unavailable copy" in failed["failure"]["message"] and not failed["choices"]
+
     source = deepcopy(archive["input"])
     game = source["games"][0]
     yes = game["answers"][looked]
@@ -1724,8 +1769,8 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
              atlas, "--observations", alignment]))
         inputs["games"][game].update(imported)
 
-    def write_input() -> None:
-        import_frame(middle, checkpoint, 0, [{"source": 1, "zone": "mainDeck", "top": "last"}])
+    def write_input(*, partial: bool = False) -> None:
+        import_frame(middle, checkpoint, 0, [{"source": 1, "zone": "mainDeck", "top": "last", "partial": partial}])
         import_frame(ending, final["i"], 1)
         source.write_text(json.dumps(inputs), encoding="utf-8")
 
@@ -1743,6 +1788,25 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
     failed = inspect_game(folder, command, inputs, 1, explain=True)["failure"]
     assert failed["observation"] == 0 and "recorded deck order differs" in failed["message"]
     private_deck[0], private_deck[other] = private_deck[other], private_deck[0]
+
+    masked = [None] * len(private_deck)
+    assert len(masked) >= 4
+    masked[0], masked[-2], masked[-1] = private_deck[0], private_deck[-2], private_deck[-1]
+    original[0]["board"]["deck"] = masked
+    write_input(partial=True)
+    expected = [(0, 2), (len(private_deck) - 1, 1)]
+    slices = [fact["recordedDeckOrder"] for fact in inputs["games"][0]["observations"][0]["facts"]
+              if "recordedDeckOrder" in fact]
+    assert [(row["offset"], len(row["cards"])) for row in slices] == expected
+    assert json.loads(command("record", source, archive)) == saved["summary"]
+    assert json.loads(command("verify", archive)) == saved["summary"]
+    assert [game["checkpoints"] for game in json.loads(archive.read_bytes())["games"]] == [
+        game["checkpoints"] for game in saved["games"]]
+    masked[0] = {**private_deck[0], "cardCode": private_deck[other]["cardCode"]}
+    write_input(partial=True)
+    failed = inspect_game(folder, command, inputs, 1, explain=True)["failure"]
+    assert failed["observation"] == 0 and f"recorded deck order differs at position {len(private_deck)}" in failed["message"]
+    original[0]["board"]["deck"] = private_deck
 
     first_rune = original[0]["board"]["runeArea"][0]
     first_rune["exhausted"] = not first_rune["exhausted"]
