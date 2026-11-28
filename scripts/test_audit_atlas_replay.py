@@ -490,6 +490,60 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remove that Spell from hand"):
             extract_paid_spells(replay, alignment)
 
+    def test_separate_rune_operations_and_source_target_arrows(self):
+        mind = {"id": "mind", "cardCode": "OGN-089", "exhausted": False}
+        order = {"id": "order", "cardCode": "OGN-214", "exhausted": False}
+        recruit = {"id": "target", "name": "Recruit", "type": "Unit", "source": "token", "exhausted": False}
+        spell = {"id": "spell", "cardCode": "RAD-152", "type": "spell"}
+        before = {"hand": [spell], "base": [recruit], "runeArea": [order, mind], "runeDeck": [],
+                  "floatingEnergy": 0, "floatingPower": 0}
+        exhausted = {**before, "runeArea": [order, {**mind, "exhausted": True}]}
+        recycled = {**exhausted, "runeArea": [order], "runeDeck": [mind]}
+        funded = {**recycled, "runeArea": [{**order, "exhausted": True}]}
+        placed = {**funded, "hand": []}
+        entry = {"id": "chain", "byPlayerId": "actor", "sourceCardId": "spell", "fromZone": "hand", "card": spell}
+        arrow = {"sourceAnchor": "chain", "sourceCardId": "chain", "targetAnchor": "board", "targetCardId": "target"}
+        actions = ("earlier", "rune_batch", "rune_batch", "rune_batch", "chain_add", "target_arrow_add")
+        logs = [{"id": str(index), "authorPlayerId": "actor", "actionKind": "resource", "text": f"Player {message}."}
+                for index, message in enumerate(("exhausted 1 Mind rune", "recycled 1 Mind rune", "exhausted 1 Order rune"))]
+        frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 4,
+            "players": [{"seat": 0, "id": "actor", "board": board}],
+            "chainEntries": [entry] if index >= 4 else [], "log": logs[:index],
+        }} for index, (action, board) in enumerate(zip(actions, (before, exhausted, recycled, funded, placed, placed), strict=True))]
+        del frames[5]["actorPlayerId"]
+        frames[5]["state"]["targetArrowsByPlayer"] = {"actor": [arrow]}
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        alignment = {"seats": [{"source": 0, "target": 1}], "plays": [{
+            "paymentFrame": 1, "declarationFrame": 4, "top": "last", "targetFrames": [5], "choice": "plain",
+        }]}
+        [result] = extract_paid_spells(replay, alignment)
+        picks = [row["inferredCardPick"]["choice"] for row in result["answers"][:-1]]
+        self.assertEqual([(pick["kind"], pick["card"]["code"], pick["exhausted"]) for pick in picks], [
+            ("runeExhaust", "OGN-089", False), ("runeRecycle", "OGN-089", True), ("runeExhaust", "OGN-214", False),
+        ])
+        play = result["answers"][-1]["inferredCardPlay"]["play"]
+        self.assertEqual(play["payment"], {"energy": 2, "power": ["mind"]})
+        self.assertEqual(play["targets"], [{"card": {"code": "VEN-T04"}, "exhausted": False,
+                                           "location": {"zone": {"zone": {"player": {"p": {"n": 1}, "k": "base"}}}}}])
+        self.assertEqual(result["facts"][0]["runeStates"]["runes"], [{"card": {"code": "OGN-214"}, "exhausted": True}])
+        self.assertEqual(result["facts"][1]["recordedDeckOrder"]["cards"], [{"code": "OGN-089"}])
+
+        reports = (
+            (logs[0], "text", "Player exhausted 1 Order rune.", "changed Rune domains disagree"),
+            (frames[2], "actionType", "rune_ready", "one actor's payment and declaration"),
+            (arrow, "sourceCardId", "another spell", "must add one arrow from the declared Spell"),
+            (arrow, "targetCardId", "another unit", "must identify one card at a mapped Base"),
+        )
+        for row, field, replacement, message in reports:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                original = row[field]
+                row[field] = replacement
+                try:
+                    extract_paid_spells(replay, alignment)
+                finally:
+                    row[field] = original
+
 
 if __name__ == "__main__":
     unittest.main()

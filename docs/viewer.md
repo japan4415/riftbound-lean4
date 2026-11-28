@@ -202,7 +202,9 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 MainでRuneを消耗してからUnitをBaseに置いた記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。出力は、消耗したRuneと、手札かChampion Zoneから移ったUnitの `answers` を、推定として記録する。出力の `facts` は、プレイの解決まで進んだ手番号を指定して観測に追加できる。Chainがある場合のPassなどは、記録を見て別に入力する。
 
-Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に、隣り合う `paymentFrame` と `declarationFrame`、Rune Deckの向き `top`、宣言時に選んだ `targets` と `choice` を指定する。例えば対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。支払いログのExhaust数とRecycleのドメインを、場のRuneとRune Deckの変化に照らす。消耗後に同じRuneをRecycleした場合も、順に2手として出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
+Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
+
+対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からは席を対応付けた各Baseの表向きの対象を読み取れる。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
 
 
 
