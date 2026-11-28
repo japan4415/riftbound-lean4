@@ -200,11 +200,13 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 出力の `players[]` は元記録の提出順。各 `answers` はその席の返却、提出、山札の底への並べ替えを表す。操作列に入れるときは、Leanがマリガンを求める席の順に使う。返却を選んだ順番は推定として出力し、山札の底の順序は前後の札の識別子とドロー記録で照合する。`replacementDraws` と `turnStartDraws` は別々に出力する。`handAfterMulligan` と `deckAfterMulligan` はターン開始ドロー前の照合に使える。
 
-MainでRuneを消耗してからUnitをBaseに置いた記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。出力は、消耗したRuneと、手札かChampion Zoneから移ったUnitの `answers` を、推定として記録する。出力の `facts` は、プレイの解決まで進んだ手番号を指定して観測に追加できる。Chainがある場合のPassなどは、記録を見て別に入力する。
+MainでRuneを支払いに使ってからUnitをBaseに置いた記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。Recycleを含む支払いでは、Rune Deckの向きを `"top": "last"` または `"top": "first"` で指定する。出力は、Runeの操作と手札かChampion Zoneから移ったUnitの推定 `answers`。出力の `facts` は、プレイの解決まで進んだ手番号を指定して観測に追加できる。Chainがある場合のPassなどは、記録を見て別に入力する。
 
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 
-対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からは席を対応付けた各Baseの表向きの対象を読み取れる。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
+対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
+
+Showdownで別の席がFocusをパスした直後に支払いを始めたSpellには、`showdownFrame` にそのパスの位置を指定する。パスのログにあるBattlefieldを `battlefields` の対応付けで確認する。出力の `beforeFacts` は最初のRune操作の直前に置き、その席が実際にFocusを持つことをLeanで照合する。
 
 Runeを1枚Recycleして手札からカードを伏せた記録には、`--hide-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 76, "placementFrame": 78, "top": "last"}` のような行を入れた `plays` を指定する。支払い、手札で伏せる操作、Battlefieldへの移動が連続している必要がある。直後に手札へ戻して別のカードを同じBattlefieldへ伏せ直し、追加の支払いが記録されていない場合は、伏せ直したフレームを `correctionFrame` に指定できる。出力は1回の支払いと、最終的に伏せたカードを使う推定。`facts` でRune Deckの順序、Battlefieldの伏せ札の枚数、訂正の前にBaseへ出て残ったトークンを照合できる。効果を解決するためのPassなどは別に入力する。
 

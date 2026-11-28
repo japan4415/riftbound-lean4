@@ -491,6 +491,81 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remove that Spell from hand"):
             extract_paid_spells(replay, alignment)
 
+    def test_unit_placement_with_mixed_rune_payment_observes_recycled_deck(self):
+        unit = {"id": "unit", "cardCode": "SFD-176", "type": "unit"}
+        order = {"id": "order", "cardCode": "OGN-214", "exhausted": False}
+        mind = {"id": "mind", "cardCode": "OGN-089", "exhausted": False}
+        reserve = {"id": "reserve", "cardCode": "OGN-089"}
+        before = {"hand": [unit], "runeArea": [order, mind], "runeDeck": [reserve], "base": [],
+                  "floatingEnergy": 0, "floatingPower": 0}
+        paid = {**before, "runeArea": [{**mind, "exhausted": True}], "runeDeck": [order, reserve]}
+        placed = {**paid, "hand": [], "base": [{**unit, "exhausted": True}]}
+        log = {"id": "fund", "authorPlayerId": "actor", "actionKind": "resource",
+               "text": "Player paid 2E / 1P — Exhaust 2 · Recycle 1 Order rune."}
+        frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "turnNumber": 1, "activeTurnPlayerId": "actor",
+            "players": [{"seat": 0, "id": "actor", "board": board}], "log": [log] if index else [],
+        }} for index, (action, board) in enumerate(zip(("earlier", "payment_batch", "move_card"), (before, paid, placed),
+                                                       strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        row = {"paymentFrame": 1, "placementFrame": 2, "top": "last"}
+        alignment = {"seats": [{"source": 0, "target": 1}], "plays": [row]}
+        [result] = extract_paid_units(replay, alignment)
+        picks = [answer["inferredCardPick"]["choice"] for answer in result["answers"][:-1]]
+        self.assertEqual([(pick["kind"], pick["card"]["code"], pick["exhausted"]) for pick in picks], [
+            ("runeExhaust", "OGN-089", False), ("runeExhaust", "OGN-214", False), ("runeRecycle", "OGN-214", True),
+        ])
+        play = result["answers"][-1]["inferredCardPlay"]["play"]
+        self.assertEqual(play["payment"], {"energy": 2, "power": ["order"]})
+        self.assertTrue(play["unorderedPower"])
+        self.assertEqual(result["facts"][1]["recordedDeckOrder"]["cards"], [{"code": "OGN-089"}, {"code": "OGN-214"}])
+        row["top"] = "first"
+        with self.assertRaisesRegex(ValueError, "changed unrelated cards or deck positions"):
+            extract_paid_units(replay, alignment)
+
+    def test_spell_after_focus_pass_uses_nonactive_actor_and_battlefield_arrow(self):
+        rune = {"id": "rune", "cardCode": "OGN-126", "exhausted": False}
+        defender = {"id": "defender", "cardCode": "RAD-107", "exhausted": True}
+        spell = {"id": "spell", "cardCode": "SFD-097", "type": "spell"}
+        before = {"hand": [spell], "runeArea": [rune], "runeDeck": [], "battlefieldB": [defender],
+                  "floatingEnergy": 0, "floatingPower": 0}
+        paid = {**before, "runeArea": [{**rune, "exhausted": True}]}
+        placed = {**paid, "hand": []}
+        entry = {"id": "chain", "byPlayerId": "defending", "sourceCardId": "spell", "fromZone": "hand", "card": spell}
+        arrow = {"sourceAnchor": "chain", "sourceCardId": "chain", "targetAnchor": "board", "targetCardId": "defender"}
+        focus = {"id": "pass", "authorPlayerId": "attacking", "actionKind": "battle",
+                 "text": "Player passed focus at Trifarian War Camp."}
+        payment = {"id": "pay", "authorPlayerId": "defending", "actionKind": "resource", "text": "Player exhausted 1 Body rune."}
+        actions = ("earlier", "battlefield_conquer_pass_focus", "rune_batch", "chain_add", "target_arrow_add")
+        frames = [{"actionType": action, "actorPlayerId": "attacking" if index < 2 else "defending", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "turnNumber": 8, "activeTurnPlayerId": "attacking",
+            "players": [{"seat": 0, "id": "defending", "board": board},
+                        {"seat": 1, "id": "attacking", "selectedBattlefield": "Trifarian War Camp", "board": {}}],
+            "chainEntries": [entry] if index >= 3 else [], "log": [focus, payment][:index],
+        }} for index, (action, board) in enumerate(zip(actions, (before, before, paid, placed, placed), strict=True))]
+        del frames[4]["actorPlayerId"]
+        frames[4]["state"]["targetArrowsByPlayer"] = {"defending": [arrow]}
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        row = {"showdownFrame": 1, "paymentFrame": 2, "declarationFrame": 3, "targetFrames": [4], "top": "last", "choice": "plain"}
+        alignment = {"seats": [{"source": 0, "target": 1}, {"source": 1, "target": 0}],
+                     "battlefields": {"battlefieldB": 1}, "plays": [row]}
+        [result] = extract_paid_spells(replay, alignment)
+        field = {"owner": {"n": 0}, "field": {"code": "OGN-294"}}
+        self.assertEqual(result["beforeFacts"], [{"priority": {"window": {
+            "showdown": {"seat": {"n": 1}, **field, "passes": None},
+        }}}])
+        play = result["answers"][-1]["inferredCardPlay"]["play"]
+        self.assertEqual(play["seat"], {"n": 1})
+        self.assertEqual(play["targets"], [{"card": {"code": "RAD-107"}, "location": {"battlefield": field}, "exhausted": True}])
+        self.assertEqual(result["facts"][-1]["chainOrder"]["items"], [{"spell": {"controller": {"n": 1}, "card": {"code": "SFD-097"}}}])
+        no_focus = deepcopy(alignment)
+        del no_focus["plays"][0]["showdownFrame"]
+        with self.assertRaisesRegex(ValueError, "same player's Main phase"):
+            extract_paid_spells(replay, no_focus)
+        focus["text"] = "Player passed focus at another Battlefield."
+        with self.assertRaisesRegex(ValueError, "Focus pass must name one mapped Battlefield"):
+            extract_paid_spells(replay, alignment)
+
     def test_separate_rune_operations_and_source_target_arrows(self):
         mind = {"id": "mind", "cardCode": "OGN-089", "exhausted": False}
         order = {"id": "order", "cardCode": "OGN-214", "exhausted": False}
