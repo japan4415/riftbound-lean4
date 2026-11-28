@@ -58,10 +58,14 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let z := Zone.player p .trash
   let (queued, _) ← (step 100 (s.fund p 8 (order := 2))
     ⟨.player p, .playCard spell ⟨8, [.order, .order]⟩ []⟩).toOption
+  let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
+  let (opening, _) ← applyDeclaredAction passed ⟨.player s.you, .pass⟩
+  let (running, _) ← workStep opening
+  let .run _ _ _ program :: _ := running.pending | none
   let nonePlayed := settleChain { yes := false } 50 queued
   let done := settleChain { obj := (· == gear) } 50 queued
   let arrived ← done.inPlay.find? (fun id => (done.cardDef? id).any (·.id == ⟨"RAD-024"⟩))
-  return (done.obj? arrived).any (·.loc.isSome) &&
+  return program.observedWorkSupported && (done.obj? arrived).any (·.loc.isSome) &&
     [gear, a, b, c].all (nonePlayed.zone z).contains &&
     ([gear, a, b, c].filter (fun id => !(done.zone z).contains id)).length == 3 &&
     (done.zone z).contains expensive && (done.zone z).contains cheaperSpell &&

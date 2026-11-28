@@ -368,6 +368,12 @@ Burn は選ばれた席を順に処理する。山札が足りない場合は残
 
 場の Rune をまとめて Recycle するときは、所有者ごとの順番指定に進む。Coalesced Energy の Chain 解決で、選んだ順番で Rune が戻り、続けて4枚が消耗状態で Channel されることを照合した。[RecyclePaymentWork.lean](../Riftbound/Invariant/RecyclePaymentWork.lean) [RadianceY.lean](../RiftboundTest/RadianceY.lean)
 
+### 3bc. 効果の解決中にカードをプレイする
+
+対象候補から合法にプレイできるカードを絞り、候補が1枚ならそのカードを使う。複数なら入力を待つ。任意のプレイは残り枚数と候補を引き継ぎ、次の提示に進む。Spell は Chain 上で宣言を確定する処理へ渡し、Unit と Gear は支払いと配置の候補を処理する。先に Banish する効果では、移動後の識別子を使う。[OfferedPlayWork.lean](../Riftbound/Invariant/OfferedPlayWork.lean)
+
+Remember the Fallen では見送りと3枚までのプレイを、Drakehound Packmaster では公開した相手の Spell のプレイと、他方のカードの Recycle を照合した。[RadianceZ.lean](../RiftboundTest/RadianceZ.lean) [RadianceAE.lean](../RiftboundTest/RadianceAE.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

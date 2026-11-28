@@ -2,6 +2,7 @@ module
 
 public import Riftbound.Invariant.KillWork
 public import Riftbound.Invariant.BurnWork
+public import Riftbound.Invariant.OfferedPlayWork
 public import Riftbound.Invariant.EffectMovementWork
 public import Riftbound.Invariant.RecyclePaymentWork
 public import Riftbound.Invariant.DisclosureWork
@@ -116,7 +117,9 @@ def Effect.observedWorkSupported : Effect → Bool
   | .killThenAtEnd .. => true
   | .planUnitTokenEntries .. | .fundTokenAccelerate .. | .finishUnitTokens .. | .playUnitTokensThen .. => true
   | .planPermanentPlay .. | .finishReducedPermanent .. | .finishFundedPermanent .. | .fundPermanentFromEffect ..
-  | .planBanishReplay .. | .prim (.playAtBase _) => true
+  | .planBanishReplay .. | .prim (.playAtBase _)
+  | .offerNextCardPlay .. | .chooseOfferedPlay .. | .playOfferedCard .. | .afterOfferedPlay ..
+  | .playCard .. | .banishAndPlayCard .. | .mayPlayCard .. | .mayPlayPermanents .. | .playSelfFromTrash .. => true
   | .seq program => program.observedWorkSupported
   | .eitherOf (.cons only .nil) => only.observedWorkSupported
   | .eitherOf _ => true
@@ -293,6 +296,16 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case finishReducedPermanent card terms plan => exact .finishReducedPermanent card terms plan
   case finishFundedPermanent card terms plan adds => exact .finishFundedPermanent card terms plan adds
   case fundPermanentFromEffect card terms plan adds => exact .fundPermanentFromEffect card terms plan adds
+  case offerNextCardPlay cards remaining price => exact .offerNextCardPlay cards remaining price
+  case chooseOfferedPlay cards remaining price first others =>
+    exact .chooseOfferedPlay cards remaining price first others
+  case playOfferedCard cards remaining price baseOnly => exact .playOfferedCard cards remaining price baseOnly
+  case afterOfferedPlay card cards remaining price => exact .afterOfferedPlay card cards remaining price
+  case playCard selector price baseOnly => exact .playCard selector price baseOnly
+  case banishAndPlayCard selector price => exact .banishAndPlayCard selector price
+  case mayPlayCard selector price => exact .mayPlayCard selector price
+  case mayPlayPermanents selector maximum price => exact .mayPlayPermanents selector maximum price
+  case playSelfFromTrash cost exit => exact .playSelfFromTrash cost exit
   case planBanishReplay card location => exact .planBanishReplay card location
 termination_by structural effect
 

@@ -34,8 +34,10 @@ private meta def withThirdPlayer (s : GameState) : GameState :=
   let drawBefore := s.drawLog.count (p, s.turn)
   let (placed, _) ← (step 100 (s.fund p 9 (fury := 2))
     ⟨.player p, .playCard pack ⟨9, [.fury, .fury]⟩ []⟩).toOption
+  let effect ← (s.cardDef? pack).bind (fun definition =>
+    definition.abilities.head?.bind Ability.effectDef)
   let done := settleChain { obj := (· == spell) } 55 placed
-  return done.countIn q .trash "OGN-144" == 1 && done.countIn q .banishment "OGN-144" == 0 &&
+  return effect.body.observedWorkSupported && done.countIn q .trash "OGN-144" == 1 && done.countIn q .banishment "OGN-144" == 0 &&
     (done.zone (.player q .mainDeck)).head? == some underSpell &&
     done.zone (.player r .mainDeck) == [underGear, gear] &&
     done.drawLog.count (p, s.turn) == drawBefore + 2 && (done.poolOf p).total == 0
