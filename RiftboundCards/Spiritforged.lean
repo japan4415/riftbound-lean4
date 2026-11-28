@@ -3286,7 +3286,7 @@ def SFD_112 : CardDef :=
       (.of [Choice.targetOf .one .friendly .anywhere [.ofType .unit]]
         (.seqOf [.prim (.giveKeywords (.slot 0) .self),
           .grant (.slot 0) (.mightPlus .it (.mightOf .self)) .thisTurn])) .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED SFD-113
 /--

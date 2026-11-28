@@ -2831,6 +2831,38 @@ meta def t (f : GameState → Option Bool) : Bool :=
     a.countIn s.me .trash "OGN-051" == 1 && b.handN s.me == 1 &&
     (empty.obj? e).map (·.damage) == some 0
 
+-- In 2v2, the discard answer comes from the caster's hand and is observed before damage.
+#guard t fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let enemy : PlayerId := ⟨2⟩
+  let s := GameState.empty { labState.config with mode := .teamDuel } labState.cards
+  let s := { s with
+    phase := .main, active := some p, turn := 3, pending := [.priority p]
+    turnOrder := Mode.teamTurnOrder true }
+  let (s, field) ← putBf s enemy "OGN-275"
+  let (s, target) ← putAt s enemy "OGN-116" field
+  let (s, spell) ← put s p "OGN-008" .hand
+  let (s, mine) ← put s p "OGN-013" .hand
+  let (s, theirs) ← put s ally "OGN-015" .hand
+  let (queued, _) ← (step 100 (s.fund p 2 1) ⟨.player p, .playCard spell ⟨2, [.fury]⟩ [target]⟩).toOption
+  let rec waitForDiscard : Nat → GameState → Option GameState
+    | 0, _ => none
+    | n + 1, state => match state.pending with
+      | .chainPass seat _ :: _ => do
+        let (next, _) ← (step 100 state ⟨.player seat, .pass⟩).toOption
+        waitForDiscard n next
+      | .pickDo .. :: _ => some state
+      | _ => none
+  let waiting ← waitForDiscard 12 queued
+  let (done, events) ← (step 100 waiting ⟨.player p, .choose mine⟩).toOption
+  let removed ← done.firstOf p .trash "OGN-013"
+  let discard := Event.discarded p removed true
+  let damage := Event.damaged target 2
+  return !(legalActions waiting).contains ⟨.player p, .choose theirs⟩ &&
+    (done.zone (.player ally .hand)).contains theirs && events.contains discard &&
+    events.contains damage && events.idxOf discard < events.idxOf damage
+
 -- Stacked Deck (OGN-183): one of the top 3 cards into my hand, the other two recycled
 #guard t fun s => do
   let (s1, c) ← put s s.me "OGN-183" .hand

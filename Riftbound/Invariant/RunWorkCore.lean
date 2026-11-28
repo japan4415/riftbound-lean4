@@ -1301,6 +1301,77 @@ theorem Effect.ObservedFinite.moveAll (side : Side) (place : Place) (filters : F
       exact applyEach_noAttach _ (sendMarked_noAttach p src mark _) s _
     · contradiction
 
+private theorem discardObj_noAttach (s : GameState) (id : ObjId) :
+    NoAttach (discardObj s id).2 := by
+  unfold discardObj
+  dsimp only
+  split
+  · apply (sendObj_noAttach .trash s id).append
+    intro gear unit member
+    obtain ⟨event, _, made⟩ := List.mem_filterMap.mp member
+    split at made <;> cases made
+  · exact sendObj_noAttach .trash s id
+
+private theorem discardWithTypeEvents_noAttach (p : PlayerId) (src : ObjId) (source : Option CardId)
+    (links : List (CardType × Nat)) (s : GameState) (id : ObjId) :
+    NoAttach (discardWithTypeEvents p src source links s id).2 := by
+  unfold discardWithTypeEvents
+  dsimp only
+  apply (discardObj_noAttach s id).append
+  intro gear unit member
+  obtain ⟨event, _, linked⟩ := List.mem_flatMap.mp member
+  split at linked
+  · split at linked
+    · obtain ⟨link, _, made⟩ := List.mem_filterMap.mp linked
+      split at made <;> cases made
+    · contradiction
+  · contradiction
+
+private theorem Effect.SingleRun.discardCard (sel : Selector)
+    (direct : (Effect.prim (.discardCard sel)).pickSel? = none) : (Effect.prim (.discardCard sel)).SingleRun := by
+  refine .selectedPrim _ sel (fun _ _ => discardObj) direct ?_ (fun _ _ _ _ => rfl)
+    (fun _ _ => discardObj_noAttach)
+  intro s p src env more
+  simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+  by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+
+/-- A discard observes the actual movement and discard events after choosing a card. -/
+theorem Effect.ObservedFinite.discardCard (sel : Selector) : (Effect.prim (.discardCard sel)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.discardCard sel) (Effect.SingleRun.discardCard (.var pickVar) rfl)
+
+private theorem Effect.SingleRun.discardWithTypeTriggers (sel : Selector) (links : List (CardType × Nat))
+    (direct : (Effect.prim (.discardWithTypeTriggers sel links)).pickSel? = none) :
+    (Effect.prim (.discardWithTypeTriggers sel links)).SingleRun := by
+  apply Effect.SingleRun.directPrim (.discardWithTypeTriggers sel links)
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env emitted applied
+    exact onSelected_noAttach
+      (discardWithTypeEvents_noAttach p src (env.sourceCard <|> (s.cardDef? src).map (·.id)) links) applied
+
+/-- Each matching type of a discarded card is observed as a separate reflexive trigger. -/
+theorem Effect.ObservedFinite.discardWithTypeTriggers (sel : Selector) (links : List (CardType × Nat)) :
+    (Effect.prim (.discardWithTypeTriggers sel links)).ObservedFinite :=
+  .selectedPrimitive _ (Effect.SingleRun.discardWithTypeTriggers sel links)
+    (Effect.SingleRun.discardWithTypeTriggers (.var pickVar) links rfl)
+
+/-- Copy the current keywords of the reference object onto the selected objects. -/
+theorem Effect.ObservedFinite.giveKeywords (targets model : Selector) :
+    (Effect.prim (.giveKeywords targets model)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  apply Effect.SingleRun.directPrim
+  · intro s p src env more
+    simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect,
+      effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s next p src env events applied
+    simp only [applyPrim] at applied
+    obtain ⟨objects, _, applied⟩ := Option.bind_eq_some_iff.mp applied
+    cases objects with
+    | nil => contradiction
+    | cons reference rest => exact onSelected_noAttach (fun _ _ => .nil) applied
+
 /-- Ordinary Energy adds to each resolved player pool and resumes. -/
 theorem Effect.ObservedFinite.addEnergy (who : PlayerSel) (amount : Amount) :
     (Effect.prim (.addEnergy who amount none)).ObservedFinite := by

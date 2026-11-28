@@ -2354,7 +2354,7 @@ def UNL_080 : CardDef :=
   { UNL_080.meta with
     abilities := [.triggered (.onSelf .move)
       (.of [] (.seqOf [.prim (.draw .you (.const 1)),
-        .prim (.discardWithTypeTriggers (.one .friendly .inHand [])
+        .prim (.discardWithTypeTriggers (.one .you .inHand [])
           [(.spell, 1), (.gear, 2), (.unit, 3)])])) .unlimited,
       .triggered (.onSelf .linkedDiscardType)
         (.of [] (.prim (.draw .you (.const 1)))) .unlimited,
@@ -2362,7 +2362,7 @@ def UNL_080 : CardDef :=
         (.of [] readyTwoRunes) .unlimited,
       .triggered (.onSelf .linkedDiscardType)
         (.of [] (.grant .self (.mightPlus .it (.const 3)) .thisTurn)) .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED UNL-081
 /--
@@ -4289,12 +4289,12 @@ def UNL_148 : CardDef :=
   { UNL_148.meta with
     abilities := [
       .triggered (.onSelf .play)
-        (.of [] (.prim (.moveAll .friendly .inTrash (FilterList.ofList [.ofType .unit])
+        (.of [] (.prim (.moveAll .you .inTrash (FilterList.ofList [.ofType .unit])
           .inBanishment true))) .unlimited,
       .activated [.exhaustSelf] .normal
-        (.of [] (.prim (.playReduced
-          (Selector.one .friendly .inBanishment [.ofType .unit, .banishedWithMe]) (.const 0) none))) .unlimited],
-    status := .drafted }
+        (.of [] (.mayPlayPermanents
+          (Selector.one .any .inBanishment [.ofType .unit, .banishedWithMe]) 1 (.reduceEnergy 0))) .unlimited],
+    status := .full }
 
 -- BEGIN GENERATED UNL-149
 /--

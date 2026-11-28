@@ -277,6 +277,25 @@ private meta def verifiedCase (f : GameState → Option Bool) : Bool :=
     extraDraw.handN p == s.handN p + 1 && extraDraw.mightNow hwei == some 5 &&
     extraDraw.tired firstRune == some true
 
+-- A teammate's hidden Spell is outside Hwei's discard choice in 2v2.
+#guard verifiedCase fun labState => do
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let s := GameState.empty { labState.config with mode := .teamDuel } labState.cards
+  let s := { s with
+    phase := .main, active := some p, turn := 3
+    turnOrder := Mode.teamTurnOrder true, pending := [.priority p] }
+  let (s, hwei) ← put s p "UNL-080" .base
+  let (s, _) ← put s p "OGN-013" .mainDeck
+  let (s, teammateCard) ← put s ally "OGN-095" .hand
+  let d ← s.cardDef? hwei
+  let effect ← d.allAbilities[0]?.bind Ability.effectDef
+  let instructions := EffectList.cons effect.body .nil
+  let (done, events) ← (advance 100 { s with pending := [.run p hwei {} instructions, .priority p] } []).toOption
+  let discarded ← done.firstOf p .trash "OGN-013"
+  return events.contains (.discardedTypeFor p hwei (cid "UNL-080") 3 discarded) &&
+    (done.zone (.player ally .hand)).contains teammateCard && done.countIn ally .trash "OGN-095" == 0
+
 -- Shock Blast applies its discount to an Empowered Gear, keeps its Mind cost and hits only at a Battlefield.
 #guard verifiedCase fun s => do
   let p := s.me

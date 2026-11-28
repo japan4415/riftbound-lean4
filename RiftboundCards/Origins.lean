@@ -212,11 +212,13 @@ def OGN_008.meta : CardDef :=
 
 /-- Get Excited!. -/
 def OGN_008 : CardDef :=
+  let energy : VarId := ⟨"discardedEnergy"⟩
   { OGN_008.meta with
     spellEffect := some (.of [.targetOf .one .any .atBattlefield [.ofType .unit]]
-      (.seqOf [.prim (.reveal (Selector.one .friendly .inHand [])),
-        .prim (.deal (.slot 0) (.costOf (.var pickVar))), .prim (.discardCard (.var pickVar))])),
-    status := .drafted }
+      (.chooseObject .you .inHand .nil
+        (.bind energy (.costOf (.var pickVar))
+          (.seqOf [.prim (.discardCard (.var pickVar)), .prim (.deal (.slot 0) (.var energy))])))),
+    status := .full }
 
 -- BEGIN GENERATED OGN-009
 /--

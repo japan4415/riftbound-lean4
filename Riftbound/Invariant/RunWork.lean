@@ -127,6 +127,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.activateConquer _) | .prim (.returnChampion _) | .prim (.banishWith _) | .prim (.moveAll ..)
   | .prim (.delayUntilDeath ..) | .prim (.addEnergy _ _ none) | .preventNext _ _ .thisTurn
   | .animateGear | .addReservedLegend | .addReservedLegendChosen _ | .addReservedLegendPicked
+  | .prim (.discardCard _) | .prim (.discardWithTypeTriggers ..) | .prim (.giveKeywords ..)
   | .offerNextCardPlay .. | .chooseOfferedPlay .. | .playOfferedCard .. | .afterOfferedPlay ..
   | .banishAndPlayLooked .. | .chooseLookedToPlay .. | .banishLookedForPlay ..
   | .playCard .. | .banishAndPlayCard .. | .mayPlayCard .. | .mayPlayPermanents .. | .playSelfFromTrash .. => true
@@ -197,6 +198,9 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case returnChampion sel => exact .returnChampion sel
     case banishWith sel => exact .banishWith sel
     case moveAll side place filters dest mark => exact .moveAll side place filters dest mark
+    case discardCard sel => exact .discardCard sel
+    case discardWithTypeTriggers sel links => exact .discardWithTypeTriggers sel links
+    case giveKeywords targets model => exact .giveKeywords targets model
     case addEnergy who amount link =>
       cases link with
       | none => exact .addEnergy who amount

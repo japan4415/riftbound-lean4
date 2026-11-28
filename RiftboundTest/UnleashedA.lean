@@ -1960,13 +1960,45 @@ private meta def killedForPlay (events : List Event) (owner : PlayerId) (before 
   let ts := s3.timedTriggers s.me .endOfTurn
   return ts.any (fun t => t.source == u && t.card == cid "UNL-019")
 
--- Cursed Sarcophagus (UNL-148): the units of its player's Trash are banished with it
+-- The Sarcophagus marks only its controller's trashed Units, even in a team game.
 #guard tun fun s => do
-  let (s1, g) ← put s s.me "UNL-148" .hand
-  let (s2, _) ← put s1 s.me "UNL-111" .trash
-  let (s3, _) ← put s2 s.me "OGN-007" .trash
-  let s4 ← play s3 s.me g
-  return s4.countIn s.me .banishment "UNL-111" == 1 && s4.countIn s.me .trash "UNL-111" == 0
+  let p : PlayerId := ⟨0⟩
+  let ally : PlayerId := ⟨1⟩
+  let (s, gear) ← put (unleashedTeamMain s) p "UNL-148" .hand
+  let (s, _) ← put s p "OGN-015" .trash
+  let (s, _) ← put s p "OGN-004" .trash
+  let (s, teammateUnit) ← put s ally "OGN-015" .trash
+  let played ← play s p gear
+  let source ← played.firstOf p .base "UNL-148"
+  let banished ← played.firstOf p .banishment "OGN-015"
+  return (played.obj? banished).any (·.banishedWith == some source) &&
+    played.countIn p .trash "OGN-004" == 1 && (played.zone (.player ally .trash)).contains teammateUnit &&
+    played.countIn ally .banishment "OGN-015" == 0
+
+-- The first answer can decline the play with resources available. Choosing a marked Unit
+-- spends both resources, and an unmarked duplicate is never offered.
+#guard tun fun s => do
+  let p := s.me
+  let (s, gear) ← put s p "UNL-148" .hand
+  let (s, _) ← put s p "OGN-015" .trash
+  let (s, _) ← put s p "OGN-013" .trash
+  let (s, unrelated) ← put s p "OGN-015" .banishment
+  let played ← play s p gear
+  let gear ← played.firstOf p .base "UNL-148"
+  let marked ← (played.zone (.player p .banishment)).find? (fun id =>
+    id != unrelated && (played.cardDef? id).any (·.id.code == "OGN-015"))
+  let (queued, _) ← (step 100 (played.fund p 6 1) ⟨.player p, .activate gear 1 ⟨0, [], none⟩ []⟩).toOption
+  let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
+  let (offered, _) ← (step 100 passed ⟨.player s.you, .pass⟩).toOption
+  let (declined, _) ← (step 100 offered ⟨.player p, .decide false⟩).toOption
+  let (choosing, _) ← (step 100 offered ⟨.player p, .decide true⟩).toOption
+  let (paid, _) ← (step 100 choosing ⟨.player p, .choose marked⟩).toOption
+  let done := settleChain {} 12 paid
+  return declined.countIn p .base "OGN-015" == 0 && declined.tired gear == some true &&
+    (declined.poolOf p).energy == 6 && (declined.poolOf p).fury == 1 &&
+    !(legalActions choosing).contains ⟨.player p, .choose unrelated⟩ &&
+    (done.zone (.player p .banishment)).contains unrelated && done.countIn p .base "OGN-015" == 1 &&
+    (done.poolOf p).energy == 2 && (done.poolOf p).fury == 0
 
 -- Frigid Jewel (UNL-074): the second card drawn in the turn gives a friendly unit +2 Might
 #guard tun fun s => do
