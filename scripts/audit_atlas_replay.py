@@ -881,6 +881,58 @@ def source_zone(graph: ReplayGraph, board: dict, name: str, label: str) -> dict[
     return rows
 
 
+def extract_observed_opening(raw: object, anchors: object) -> dict:
+    mulligan = extract_mulligan_answers(raw, anchors)
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    opening, play = mulligan["openingFrame"], mulligan["playFrame"]
+    seats = source_seats(anchors)
+    if sorted(seats.values()) != [0, 1]:
+        raise ValueError("an observed Duel opening requires both seats")
+    rune_top = anchors.get("runeTop")
+    if rune_top not in ("first", "last"):
+        raise ValueError("an observed opening needs an explicit runeTop of first or last")
+    state, entered = (frame_state(graph, frames, i) for i in (opening, play))
+    players = seat_players(graph, state)
+    label = f"RiftAtlas Duel opening at frame {opening}"
+    source_first = state.get("firstPlayerId")
+    first = mapped_player_ids(players, seats).get(source_first) if isinstance(source_first, str) else None
+    if (set(players) != set(seats) or first is None or source_first != entered.get("activeTurnPlayerId")
+            or (graph.object(frames[opening]) or {}).get("actionType") != "choose_first_player"):
+        raise ValueError(f"{label}: the choice of first seat must agree with the first turn")
+    catalog = observation_card_catalog()
+    observed = []
+    physical = set()
+    for source, target in sorted(seats.items(), key=lambda item: item[1]):
+        board = graph.object(players[source].get("board")) or {}
+        if any(board.get(key) != 0 for key in ("score", "legendXp", "floatingEnergy", "floatingPower")):
+            raise ValueError(f"{label}: seat {source} already has points, XP or resources")
+        if any(source_zone(graph, board, zone, label) for zone in ("base", "trash", "banished", "runeArea", *ATLAS_BATTLEFIELD_ZONES)):
+            raise ValueError(f"{label}: seat {source} already has cards in play, Trash or Banish")
+        cards = {}
+        for zone in ("hand", "deck", "runeDeck", "legend", "champion"):
+            occupants = source_zone(graph, board, zone, label)
+            codes = [catalog.identify(card) for card in occupants.values()]
+            if None in codes or any(card.get("hidden", False) for card in occupants.values()) or physical.intersection(occupants):
+                raise ValueError(f"{label}: seat {source} needs identified distinct cards in {zone}")
+            physical.update(occupants)
+            cards[zone] = [{"code": code} for code in codes]
+        if len(cards["legend"]) != 1 or len(cards["champion"]) != 1 or len(cards["runeDeck"]) != 12:
+            raise ValueError(f"{label}: seat {source} needs its Legend, Chosen Champion and twelve Runes")
+        field, _ = selected_field(graph, players, seats, source, catalog, label)
+        observed.append({
+            "hand": cards["hand"], "mainDeck": cards["deck"][::-1] if anchors["top"] == "last" else cards["deck"],
+            "runeDeck": cards["runeDeck"][::-1] if rune_top == "last" else cards["runeDeck"],
+            "legend": cards["legend"][0], "champion": cards["champion"][0], "battlefield": field["field"],
+        })
+    order = [first, 1 - first]
+    answers = {report["seat"]["n"]: report["answers"] for report in mulligan["players"]}
+    return {"decks": {"observedDuel": {"opening": {
+                "source": label, "turnOrder": [{"n": seat} for seat in order], "players": observed,
+            }}},
+            "answers": [answer for seat in order for answer in answers[seat]]}
+
+
 def check_payment_zones(graph: ReplayGraph, boards: list[dict], label: str, unchanged: tuple[str, ...],
                         unused: tuple[str, ...] = (), *, energy_balance: list[int] | None = None) -> None:
     balances = {key: [boards[0].get(key) if key in unused else 0] * len(boards)
@@ -2155,6 +2207,8 @@ def main() -> None:
                          help="extract gap evidence from paired snapshots of a shuffled deck")
     options.add_argument("--mulligan-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract mulligan answers from a confirmed opening and first turn")
+    options.add_argument("--observed-opening", type=Path, metavar="ALIGNMENT.json",
+                         help="export an identified Duel opening and its mulligan answers")
     options.add_argument("--paid-unit-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract Rune payments and a Unit placed at Base or a Battlefield")
     options.add_argument("--paid-spell-answers", type=Path, metavar="ALIGNMENT.json",
@@ -2183,6 +2237,9 @@ def main() -> None:
         elif args.mulligan_answers is not None:
             anchors = json.loads(args.mulligan_answers.read_text(encoding="utf-8"))
             report = extract_mulligan_answers(raw, anchors)
+        elif args.observed_opening is not None:
+            anchors = json.loads(args.observed_opening.read_text(encoding="utf-8"))
+            report = extract_observed_opening(raw, anchors)
         elif args.paid_unit_answers is not None:
             anchors = json.loads(args.paid_unit_answers.read_text(encoding="utf-8"))
             report = extract_paid_units(raw, anchors)

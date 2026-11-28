@@ -99,6 +99,7 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
     [("matchedObservations", toJson inspection.matchedObservations)]
   let comparison := inspection.nextComparison?.map (fun value => ("nextComparison", toJson value))
   let gaps := inspection.gapComparison?.map (fun value => ("gapComparison", toJson value))
+  let opening := inspection.observedOpeningSource?.map (fun source => ("observedOpeningSource", toJson source))
   return Json.mkObj ([
     ("game", toJson number), ("checkpoint", toJson inspection.checkpoint),
     ("nextAnswer", toJson (if live then some (inspection.checkpoint + 1) else none)),
@@ -110,7 +111,7 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
     ("pendingObservations", toJson inspection.pendingObservations),
     ("turnOrder", toJson state.turnOrder), ("clockCalled", toJson state.clock.isSome),
     ("state", board), ("decision", decision), ("choices", toJson choices)] ++ alignments ++
-    failure.toList ++ comparison.toList ++ gaps.toList)
+    failure.toList ++ comparison.toList ++ gaps.toList ++ opening.toList)
 
 private def withInspectionDefaults (input : Json) (defaults : List (String × Json)) : Json :=
   match input with
@@ -126,6 +127,12 @@ private structure InspectionOptions where
 
 private def inspectInput (command : String) (input : Json) (number : Nat) (options : InspectionOptions) :
     Except String ReplayInspection := do
+  if command == "inspect-observed" then
+    unless number == 1 do throw "the game number must be 1 for a single observed Duel"
+    let script : GameInputs ← fromJson? input
+    let .observedDuel _ := script.decks | throw "inspect-observed requires an observed Duel opening"
+    return ← script.inspect RiftboundCards.db { mode := Mode.duel, ruleSet := .coreOnly }
+      (captureFailure := options.explain) (compareNext := options.compareNext?) (compareGaps := options.compareGaps?)
   if command == "inspect-ffa" then
     unless number == 1 do throw "the game number must be 1 for free-for-all"
     let script : FreeForAllInputs ← fromJson? input
@@ -330,6 +337,7 @@ def main (args : List String) : IO UInt32 := do
   try
     match args with
     | command@"inspect" :: input :: game :: output :: flags
+    | command@"inspect-observed" :: input :: game :: output :: flags
     | command@"inspect-team" :: input :: game :: output :: flags
     | command@"inspect-ffa" :: input :: game :: output :: flags =>
       let options ← inspectionOptions flags
@@ -430,6 +438,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln "usage: riftbound-replay record INPUT.json ARCHIVE.json | verify ARCHIVE.json | view ARCHIVE.json TRACE.json | check-team TEAM.json | record-team TEAM.json ARCHIVE.json | verify-team ARCHIVE.json | view-team ARCHIVE.json TRACE.json | record-ffa INPUT.json ARCHIVE.json | verify-ffa ARCHIVE.json | view-ffa ARCHIVE.json TRACE.json"
       IO.eprintln "       riftbound-replay revalidate[-team|-ffa] ARCHIVE.json UPDATED.json"
       IO.eprintln "       riftbound-replay inspect[-team|-ffa] INPUT.json GAME OUTPUT.json [--explain] [--compare-next [CANDIDATES.json] | --compare-gaps TABLE.json]"
+      IO.eprintln "       riftbound-replay inspect-observed INPUT.json 1 OUTPUT.json [--explain] [--compare-next [CANDIDATES.json] | --compare-gaps TABLE.json]"
       IO.eprintln "       riftbound-replay disclosures[-team|-ffa] ARCHIVE.json SEAT OUTPUT.json"
       IO.eprintln "       riftbound-replay view[-team|-ffa]-seat ARCHIVE.json SEAT OUTPUT.json"
       return 2

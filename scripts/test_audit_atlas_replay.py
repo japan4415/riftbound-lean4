@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from audit_atlas_replay import (
     ReplayGraph, apply_manual_restorations, audit, audit_timeline, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
-    extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
+    extract_observed_opening, extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
 
@@ -552,6 +552,43 @@ class AtlasReplayAuditTest(unittest.TestCase):
         final_deck[0] = {**final_deck[0], "cardCode": "OGN-089"}
         with self.assertRaisesRegex(ValueError, "final hand or deck"):
             export()
+
+    def test_observed_duel_opening_orders_mulligans_by_first_seat_and_both_decks(self):
+        players = []
+        for seat, field in enumerate(("Packed Amphitheater", "Veiled Temple")):
+            def cards(zone, codes):
+                return [{"id": f"p{seat}-{zone}-{index}", "cardCode": code} for index, code in enumerate(codes)]
+
+            board = {"hand": cards("hand", ["RAD-086"] * 4), "deck": cards("deck", ["RAD-086"] * 34 + ["SFD-133"]),
+                     "runeDeck": cards("rune", ["OGN-166"] * 11 + ["OGN-089"]),
+                     "legend": cards("legend", ["SFD-132"]), "champion": cards("champion", ["RAD-086"]),
+                     "score": 0, "legendXp": 0, "floatingEnergy": 0, "floatingPower": 0}
+            players.append({"seat": seat, "id": f"p{seat}", "selectedBattlefield": field, "board": board})
+        opening = {"phase": "mulligan", "firstPlayerId": "p1", "players": players}
+        played = {"phase": "in_game", "turnNumber": 1, "activeTurnPlayerId": "p1", "players": deepcopy(players),
+                  "mulliganPlaybackByPlayerId": {player: {"redrawCount": 0, "draws": []} for player in ("p0", "p1")}}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+            {"state": {"phase": "first_player_choice"}}, {"actionType": "choose_first_player", "state": opening},
+            {"actionType": "submit_mulligan", "actorPlayerId": "p0", "state": opening},
+            {"actionType": "submit_mulligan", "actorPlayerId": "p1", "state": played},
+        ]}}
+        alignment = {"seats": [{"source": seat, "target": seat} for seat in (0, 1)],
+                     "openingFrame": 1, "playFrame": 3, "top": "last", "runeTop": "last"}
+        result = extract_observed_opening(raw, alignment)
+        evidence = result["decks"]["observedDuel"]["opening"]
+        self.assertEqual(evidence["turnOrder"], [{"n": 1}, {"n": 0}])
+        self.assertEqual(evidence["players"][0]["mainDeck"][0], {"code": "SFD-133"})
+        self.assertEqual(evidence["players"][0]["runeDeck"][0], {"code": "OGN-089"})
+        self.assertEqual(evidence["players"][1]["battlefield"], {"code": "SFD-221"})
+        self.assertEqual([row["observed"]["action"]["actor"]["player"]["p"] for row in result["answers"]],
+                         evidence["turnOrder"])
+        opening["firstPlayerId"] = "p0"
+        with self.assertRaisesRegex(ValueError, "choice of first seat must agree"):
+            extract_observed_opening(raw, alignment)
+        opening["firstPlayerId"] = "p1"
+        players[1]["board"]["runeDeck"][0]["id"] = players[0]["board"]["runeDeck"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "needs identified distinct cards in runeDeck"):
+            extract_observed_opening(raw, alignment)
 
     def test_standard_moves_keep_existing_group_members_separate_from_recruited_token(self):
         field = "Trifarian War Camp"

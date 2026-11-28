@@ -442,7 +442,7 @@ def RecordedGame.teamObservation (game : RecordedGame) : Except String TeamGameR
   let (decks?, sealedDecks?) ← match game.input.decks with
     | .constructed decks => pure (some decks, none)
     | .limited decks => pure (none, some decks)
-    | .core _ => throw "the game has no tournament team registrations"
+    | .core _ | .observedDuel _ => throw "the game has no tournament team registrations"
   return {
     decks?, sealedDecks?, chooser := game.input.chooser, order := summary.turnOrder,
     openingOrderEvidence? := game.input.openingOrderEvidence?, battlefields := summary.battlefields,

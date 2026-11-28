@@ -16,7 +16,122 @@ namespace RiftboundDriver
 
 open Lean Riftbound
 
-/-- The cards each seat submitted for a game. -/
+/-- The known cards of one seat at the start of a Duel mulligan. Deck lists start at the top. -/
+structure ObservedDuelSeat where
+  /-- The four dealt cards, in the order shown by the source. -/
+  hand : List CardId
+  /-- The Main Deck after dealing the starting hand. -/
+  mainDeck : List CardId
+  /-- The complete Rune Deck before any Rune was channeled. -/
+  runeDeck : List CardId
+  /-- The Legend in the Legend Zone. -/
+  legend : CardId
+  /-- The Chosen Champion in the Champion Zone. -/
+  champion : CardId
+  /-- The Battlefield selected for this game. -/
+  battlefield : CardId
+deriving DecidableEq, Repr, ToJson, FromJson
+
+/-- A Duel after the opening deal, when the complete registered pools may be unavailable. -/
+structure ObservedDuelOpening where
+  /-- Where the opening was observed. -/
+  source : String
+  /-- The recorded first player followed by the other seat. -/
+  turnOrder : List PlayerId
+  /-- The two snapshots in seat order. -/
+  players : List ObservedDuelSeat
+deriving DecidableEq, Repr, ToJson, FromJson
+
+private def ObservedDuelSeat.faces (seat : ObservedDuelSeat) : List CardId :=
+  seat.legend :: seat.champion :: seat.battlefield :: seat.hand ++ seat.mainDeck ++ seat.runeDeck
+
+private def ObservedDuelSeat.place (seat : ObservedDuelSeat) (db : CardDB) (p : PlayerId)
+    (s : GameState) : Option GameState := do
+  let s ← addCards db p (.player p .legendZone) s [seat.legend]
+  let s ← addChosenChampion db p s (some seat.champion)
+  let s ← addCards db p .battlefieldZone s [seat.battlefield]
+  let s ← addCards db p (.player p .hand) s seat.hand
+  let s ← addCards db p (.player p .mainDeck) s seat.mainDeck
+  addCards db p (.player p .runeDeck) s seat.runeDeck
+
+private theorem ObservedDuelSeat.place_wf {seat : ObservedDuelSeat} {db : CardDB} {p : PlayerId}
+    {s next : GameState} (wf : s.WF) (placed : seat.place db p s = some next) : next.WF := by
+  unfold ObservedDuelSeat.place at placed
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at placed
+  obtain ⟨s1, h1, s2, h2, s3, h3, s4, h4, s5, h5, h6⟩ := placed
+  have h1' := addCards_wf _ _ _ wf h1
+  have h2' := addChosenChampion_wf h1' h2
+  have h3' := addCards_wf _ _ _ h2' h3
+  have h4' := addCards_wf _ _ _ h3' h4
+  have h5' := addCards_wf _ _ _ h4' h5
+  exact addCards_wf _ _ _ h5' h6
+
+private def ObservedDuelSeat.add (seat : ObservedDuelSeat) (db : CardDB) (p : PlayerId)
+    (s : GameState) : Except String GameState := do
+  let hasType kind id := (db.find? id).any (·.hasType kind)
+  let isMain id := (db.find? id).any fun card =>
+    !card.isTokenCard && (card.hasType .unit || card.hasType .gear || card.hasType .spell)
+  unless seat.hand.length == 4 && seat.hand.length + seat.mainDeck.length >= 39 &&
+      seat.runeDeck.length == 12 do
+    throw s!"seat {p.n} has incomplete Duel opening zones"
+  unless hasType .legend seat.legend && hasType .battlefield seat.battlefield &&
+      isMain seat.champion && hasType .unit seat.champion &&
+      (seat.hand ++ seat.mainDeck).all isMain && seat.runeDeck.all (runeDomainOf db · |>.isSome) do
+    throw s!"seat {p.n} has an unknown or invalid card in its opening zone"
+  let some state := seat.place db p s | throw s!"seat {p.n} could not place the opening cards"
+  return state
+
+private theorem ObservedDuelSeat.add_wf {seat : ObservedDuelSeat} {db : CardDB} {p : PlayerId}
+    {s next : GameState} (wf : s.WF) (added : seat.add db p s = .ok next) : next.WF := by
+  unfold ObservedDuelSeat.add at added
+  dsimp at added
+  split at added <;> try contradiction
+  split at added <;> try contradiction
+  split at added <;> try contradiction
+  next state placed =>
+    cases added
+    exact place_wf wf placed
+
+/-- Initialize the game at the start of the mulligan from the cards visible in the source. -/
+def ObservedDuelOpening.initial (opening : ObservedDuelOpening) (db : CardDB) (config : GameConfig) :
+    Except String GameState :=
+  if !(config.mode == Mode.duel && config.ruleSet == .coreOnly && config.formatLegality.isNone) then
+    throw "an observed Duel opening requires Duel under the Core Rules"
+  else if opening.source.trimAscii.toString.isEmpty then
+    throw "an observed Duel opening requires a source"
+  else if ¬ opening.turnOrder.Perm [⟨0⟩, ⟨1⟩] then
+    throw "an observed Duel opening requires the recorded order of both seats"
+  else
+    match opening.players with
+    | [seatZero, seatOne] => do
+      let state ← seatZero.add db ⟨0⟩ (GameState.empty config db)
+      let state ← seatOne.add db ⟨1⟩ state
+      return { state with
+        turnOrder := opening.turnOrder
+        pending := opening.turnOrder.map (fun seat => .mulligan seat 0) ++ [.beginTurn] }
+    | _ => throw "an observed Duel opening requires both seats"
+
+/-- A valid observed opening preserves the normal structural invariants of a game state. -/
+theorem ObservedDuelOpening.initial_wf {opening : ObservedDuelOpening} {db : CardDB} {config : GameConfig}
+    {init : GameState} (done : opening.initial db config = .ok init) : init.WF := by
+  unfold ObservedDuelOpening.initial at done
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  next seatZero seatOne _ =>
+    cases first : seatZero.add db ⟨0⟩ (GameState.empty config db) with
+    | error error => simp [first, bind, Except.bind] at done
+    | ok s =>
+      cases second : seatOne.add db ⟨1⟩ s with
+      | error error => simp [first, second, bind, Except.bind] at done
+      | ok next =>
+        simp only [first, second, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at done
+        subst init
+        exact GameState.WF.congr (ObservedDuelSeat.add_wf
+          (ObservedDuelSeat.add_wf (GameState.wf_empty config db) first) second) rfl rfl rfl rfl
+
+/-- The game setup evidence for a replay. -/
 inductive ReplayDecks where
   /-- Decks checked under the Core Rules. -/
   | core (decks : List Deck)
@@ -24,7 +139,13 @@ inductive ReplayDecks where
   | constructed (decks : List ConstructedDeck)
   /-- Registered Sealed or Draft decks. -/
   | limited (decks : List LimitedDeck)
+  /-- An observed opening that can be inspected under the Core Rules. -/
+  | observedDuel (opening : ObservedDuelOpening)
 deriving DecidableEq, Repr, ToJson, FromJson
+
+private def ReplayDecks.openingSource : ReplayDecks → Option String
+  | .observedDuel opening => some opening.source
+  | _ => none
 
 /-- A private deck whose randomized portion can be shuffled by a judge (TR 701.4). -/
 inductive JudgeDeck where
@@ -1180,6 +1301,7 @@ def ReplayDecks.initial (decks : ReplayDecks) (db : CardDB) (config : GameConfig
     | .limited ds, some format, some env =>
       if format.isLimited then pure (GameState.initialLimited db.withLimitedBlank env config ds)
       else throw "Limited decks require Sealed or Draft"
+    | .observedDuel opening, none, none => some <$> opening.initial db config
     | _, _, _ => throw "deck type, rules and format legality do not agree"
   match state with
   | some s => pure s
@@ -1197,6 +1319,8 @@ def sameRegisteredPool (old new : ConstructedDeck) : Bool :=
 put out the Legends and Battlefield candidates before committing the cards from the closed decks. -/
 def GameInputs.initial (input : GameInputs) (db : CardDB) (config : GameConfig) :
     Except String GameState := do
+  if input.decks.openingSource.isSome && (input.chooser.isSome || input.bo1Setup?.isSome) then
+    throw "the observed Duel opening already has its starting player and cards"
   if let some evidence := input.openingOrderEvidence? then
     unless config.mode.isTeamDuel || config.mode == Mode.ffa4 do
       throw "supplied starting turn order evidence requires War or a team game"
@@ -1384,6 +1508,7 @@ def ReplayDecks.uncheckedCards (decks : ReplayDecks) (db : CardDB) :
     | .constructed ds => ds.map (fun (d : ConstructedDeck) => deckIds d.deck ++ d.sideboard)
     | .limited ds => ds.map (fun (d : LimitedDeck) =>
       d.legend.toList ++ d.main ++ d.runes ++ d.battlefields ++ d.reserveLegends)
+    | .observedDuel opening => opening.players.map ObservedDuelSeat.faces
   ids.map (fun seat => seat.eraseDups.filterMap (fun id => do
     let card ← db.find? id
     if card.status == .full then none else some (id, card.status)))
@@ -2295,6 +2420,8 @@ structure ReplayInspection where
   inexactEarlierGames : List Nat := []
   /-- The available evidence for the current game's declared opening order. -/
   openingOrderEvidence : Option ReplayOpeningOrderEvidence := none
+  /-- The source of an opening snapshot, when the recording starts at the mulligan. -/
+  observedOpeningSource? : Option String := none
   /-- Applied answers whose sources were inferred or matched multiple legal choices. -/
   inexactAnswers : Array ReplayUncertainAnswer := #[]
   /-- The last state on the reconstructed timeline. -/
@@ -2650,7 +2777,8 @@ private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfi
   let position := history.headD initial
   let inspection : ReplayInspection := {
     checkpoint, missing, failure, position, chooser := input.chooser, inexactAnswers,
-    exact := input.openingOrderEvidence?.isNone && inexactAnswers.isEmpty,
+    exact := input.decks.openingSource.isNone && input.openingOrderEvidence?.isNone && inexactAnswers.isEmpty,
+    observedOpeningSource? := input.decks.openingSource,
     openingOrderEvidence := input.openingOrderEvidence?,
     checkedObservations := schedule.length - observations.pending.length,
     pendingObservations := observations.pending.length,
@@ -2747,6 +2875,8 @@ private structure RecordingProgress where
 
 private def startRecording (input : GameInputs) (db : CardDB) (config : GameConfig)
     (expected : Option (Array ReplayCheckpoint)) : Except String RecordingProgress := do
+  if input.decks.openingSource.isSome then
+    throw "an observed opening can be inspected but lacks the registrations for recording a match"
   if expected.any (fun witnesses => witnesses.size != input.answers.size + 1) then
     throw "the checkpoint count does not match the input stream"
   let s ← input.initial db config

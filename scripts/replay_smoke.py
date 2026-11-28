@@ -1650,6 +1650,26 @@ def check_revalidation(folder: Path, command: Callable[..., str], archive: Path,
 def check_duel_inspection(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
     inputs = deepcopy(saved["input"])
     first, second, _ = inputs["games"]
+    players = []
+    for row in first["decks"]["constructed"]["decks"]:
+        deck = row["deck"]
+        main = list(deck["main"])
+        main.remove(deck["chosenChampion"])
+        players.append({"hand": main[:4], "mainDeck": main[4:], "runeDeck": deck["runes"], "legend": deck["legend"],
+                        "champion": deck["chosenChampion"], "battlefield": deck["battlefields"][0]})
+    first_seat, second_seat = {"n": 1}, {"n": 0}
+    opening = {"source": "test opening", "turnOrder": [first_seat, second_seat], "players": players}
+    observed = {"decks": {"observedDuel": {"opening": opening}}, "answers": []}
+    beginning = inspect_game(folder, command, observed, 1, "-observed")
+    assert beginning["checkpoint"] == 0 and beginning["observedOpeningSource"] == opening["source"]
+    assert not beginning["exactPrefix"] and beginning["decision"]["kind"] == "mulligan"
+    observed["answers"] = [{"observed": {"action": {"actor": {"player": {"p": seat}}, "kind": "mulliganDone"}}}
+                           for seat in opening["turnOrder"]]
+    main = inspect_game(folder, command, observed, 1, "-observed")
+    assert main["checkpoint"] == 2 and main["state"]["phase"] == "main"
+    assert main["turnOrder"] == opening["turnOrder"] and not main["exactPrefix"] and main["inexactAnswers"] == []
+    opening["turnOrder"] = [first_seat, first_seat]
+    inspect_game(folder, command, observed, 1, "-observed", error="requires the recorded order of both seats")
     first_answers = first["answers"]
     first["answers"] = []
     initial = inspect_game(folder, command, inputs, 1)

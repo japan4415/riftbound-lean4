@@ -182,7 +182,7 @@ private def registeredBattlefields (decks : ReplayDecks) (seat : PlayerId) : Lis
   match decks with
   | .constructed ds => (ds[seat.n]?.map (·.deck.battlefields)).getD []
   | .limited ds => (ds[seat.n]?.map (·.battlefields)).getD []
-  | .core _ => []
+  | .core _ | .observedDuel _ => []
 
 private def teamGameResult (game : TeamGameRecord) (seats : TeamSeats) (config : GameConfig) :
     Except String (Option GameResult) := do

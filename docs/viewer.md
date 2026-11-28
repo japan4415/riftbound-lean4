@@ -208,6 +208,15 @@ Rewindを使わずに駒を動かしてから手動で戻した区間を確認�
 
 出力の `players[]` は元記録の提出順。各 `answers` はその席の返却、提出、山札の底への並べ替えを表す。操作列に入れるときは、Leanがマリガンを求める席の順に使う。返却を選んだ順番は推定として出力し、山札の底の順序は前後の札の識別子とドロー記録で照合する。`replacementDraws` と `turnStartDraws` は別々に出力する。`handAfterMulligan` と `deckAfterMulligan` はターン開始ドロー前の照合に使える。
 
+公開されたDuelの記録をマリガン開始から調べるには、同じアラインメントにRune Deckの向き `"runeTop": "first"` または `"runeTop": "last"` を追加する。両席の初手、山札全体、Legend、Chosen Champion、選択済みBattlefield、先手が記録されていれば、次のコマンドで検査できる。
+
+```sh
+uv run --no-project python scripts/audit_atlas_replay.py CAPTURE.json --observed-opening ALIGNMENT.json > OPENING.json
+.lake/build/bin/riftbound-replay inspect-observed OPENING.json 1 RESULT.json --explain
+```
+
+`OPENING.json` の `answers` にはマリガンの操作が入る。続きの手は `answers` の末尾に追加できる。手番号は公開ログのフレーム位置と異なり、開始時のスナップショットが0、最初の操作が1となる。出力の `observedOpeningSource` は開始地点の出典を示す。再構成の範囲はマリガン以降なので、`exactPrefix` は `false` になる。登録からの対局を保存する場合は、登録デッキを使う通常の `record` を使う。
+
 MainでRuneを支払いに使ってUnitを出した記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。Battlefieldに出した場合は `"destination": "battlefieldB"` のように列を指定し、`battlefields` で元記録上の所有席へ対応付ける。Recycleを含む場合や、支払いに使わない種類のリソースがプールに残っている場合は、Rune Deckの向きを `"top": "last"` または `"top": "first"` で指定する。支払いログと前後のプールを照合してから、Runeの操作とUnitの推定 `answers` を出力する。出力の `facts` は、プレイの解決まで進んだ手番号に追加できる。Chainがある場合のPassなどは別に入力する。
 
 Unitを出した直後、消耗させたRuneがすべて戻り、別のRuneを同じ枚数だけ消耗させた記録では、訂正が済んだ位置を `settledPaymentFrame` に指定できる。Runeの識別子と操作ログを照合し、訂正後の支払いを一度だけ出力する。
