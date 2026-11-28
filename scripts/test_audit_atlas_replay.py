@@ -546,6 +546,60 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "every group mover must already be present"):
             extract_standard_moves(replay, anchors)
 
+    def test_standard_move_carries_gear_with_the_same_physical_attachment(self):
+        field = "Veiled Temple"
+        unit = {"id": "host", "name": "K'Sante, Courageous", "cardCode": "RAD-086", "type": "unit", "exhausted": False}
+        gear = {"id": "edge", "cardCode": "SFD-139", "type": "gear", "exhausted": False, "attachedToCardId": "host"}
+        other = {**gear, "id": "other"}
+        arriving = {"battlefieldB": [{**unit, "exhausted": True}, gear]}
+        arriving_ally = {"battlefieldB": [other]}
+        chain = [{"id": "entry", "byPlayerId": "actor", "sourceCardId": "edge", "fromZone": "base",
+                  "card": {"id": "entry", "cardCode": "SFD-139", "type": "gear"}}]
+        record = {"id": "move", "authorPlayerId": "actor", "actionKind": "board",
+                  "text": f"Player moved {unit['name']} to {field}."}
+
+        def state(board, ally, log):
+            return {
+                "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor", "turnNumber": 7,
+                "players": [
+                    {"seat": 0, "id": "actor", "selectedBattlefield": "Packed Amphitheater",
+                     "board": {"floatingEnergy": 0, "floatingPower": 0, **board}},
+                    {"seat": 1, "id": "ally", "selectedBattlefield": field, "board": ally},
+                ],
+                "chainEntries": chain, "log": log,
+            }
+
+        before = state({"battlefieldA": [unit, gear]}, {"battlefieldA": [other]}, [])
+        after = state(arriving, arriving_ally, [record])
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+            {"state": before}, {"actionType": "move_card", "actorPlayerId": "actor", "state": after},
+        ]}}
+        align = {"seats": [{"source": i, "target": i} for i in (0, 1)],
+                 "battlefields": {"battlefieldA": 0, "battlefieldB": 1}, "moves": [{"frames": [1]}]}
+        [moved] = extract_standard_moves(replay, align)
+        [answer] = moved["answers"]
+        self.assertIn("already attached Gear", answer["inferredStandardMove"]["evidence"])
+        expected = {"unitAttachments": {"controller": {"n": 0}, "place": {
+            "battlefield": {"owner": {"n": 1}, "field": {"code": "SFD-221"}},
+        }, "units": [{"unit": {"code": "RAD-086"}, "attached": [{"code": "SFD-139"}, {"code": "SFD-139"}]}]}}
+        self.assertEqual(moved["facts"][-1], expected)
+
+        arriving_ally["battlefieldA"] = arriving_ally.pop("battlefieldB")
+        with self.assertRaisesRegex(ValueError, "all attached Gear must move"):
+            extract_standard_moves(replay, align)
+        arriving_ally["battlefieldB"] = arriving_ally.pop("battlefieldA")
+        chain[0]["sourceCardId"] = "not-on-board"
+        with self.assertRaisesRegex(ValueError, "source Chain Gear must already be attached"):
+            extract_standard_moves(replay, align)
+        chain[0]["sourceCardId"] = "edge"
+        after["chainEntries"] = []
+        with self.assertRaisesRegex(ValueError, "source Chain must be present and unchanged"):
+            extract_standard_moves(replay, align)
+        before["chainEntries"] = []
+        arriving["battlefieldB"][-1] = {**gear, "attachedToCardId": "different-host"}
+        with self.assertRaisesRegex(ValueError, "all attached Gear must move"):
+            extract_standard_moves(replay, align)
+
     def test_unit_placement_keeps_payment_and_source_zone(self):
         unit = {"id": "unit", "cardCode": "OGN-013", "type": "unit", "exhausted": False}
         runes = [{"id": identity, "cardCode": "OGN-089", "exhausted": False} for identity in ("one", "two")]
