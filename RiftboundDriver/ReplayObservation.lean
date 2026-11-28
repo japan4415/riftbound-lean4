@@ -28,6 +28,14 @@ structure ReplayObservedUnit where
   damage : Nat
 deriving DecidableEq, Repr, ToJson, FromJson
 
+/-- A publicly visible Rune in a Base at the observed checkpoint. -/
+structure ReplayObservedRune where
+  /-- The visible Rune's card code. -/
+  card : CardId
+  /-- Whether the Rune is Exhausted. -/
+  exhausted : Bool
+deriving DecidableEq, Repr, ToJson, FromJson
+
 /-- A public Unit's current Might, including modifiers, recorded with its printed code. -/
 structure ReplayObservedUnitMight where
   /-- The printed card or token code. -/
@@ -203,6 +211,8 @@ inductive ReplayObservationFact where
       (cards : List CardId)
   /-- All Units of the controller at the given public place, with exhaustion and marked damage. -/
   | unitStates (controller : PlayerId) (place : ReplayUnitPlace) (units : List ReplayObservedUnit)
+  /-- Each public Rune in the seat's Base, including its exhaustion and any duplicate copies. -/
+  | runeStates (seat : PlayerId) (runes : List ReplayObservedRune)
   /-- The current Might of each Unit of the controller at the given public place. -/
   | unitMights (controller : PlayerId) (place : ReplayUnitPlace) (units : List ReplayObservedUnitMight)
   /-- The codes of all Units of one controller with this marker at the given public place. -/
@@ -420,6 +430,15 @@ private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : Game
       let o ← s.obj? id
       let card ← o.kind.cardId?
       return ⟨card, o.exhausted, o.damage⟩
+    unless decide (expected.Perm actual) do
+      checkFactValue label expected actual
+  | .runeStates seat expected =>
+    observeSeat s seat
+    let label := s!"seat {seat.n} Runes at Base"
+    let actual ← (s.runesOf seat).mapM fun id => do
+      let some obj := s.obj? id | throw s!"{label}: a Rune could not be read"
+      let some card := obj.kind.cardId? | throw s!"{label}: a Rune's card code could not be read"
+      pure ({ card, exhausted := obj.exhausted } : ReplayObservedRune)
     unless decide (expected.Perm actual) do
       checkFactValue label expected actual
   | .unitMights controller place expected =>

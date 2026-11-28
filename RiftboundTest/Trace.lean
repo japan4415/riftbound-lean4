@@ -248,6 +248,32 @@ meta def traceOf (seed turns : Nat) : String :=
     !check [.poolResource s.me (.domainPower .fury) 4] &&
     !check [.poolResource ⟨s.playerCount⟩ .energy 0] : Option Bool).getD false
 
+-- Two copies of the same Rune can have different exhaustion states at the same checkpoint.
+#guard (do
+  let s ← lab
+  let p := s.me
+  let q := s.you
+  let s := (s.setZone (.player p .base) []).setZone (.player q .base) []
+  let (s, first) ← put s p "OGN-042" .base
+  let (s, second) ← put s p "OGN-042" .base
+  let (s, opposing) ← put s q "OGN-089" .base
+  let (s, _) ← put s p "OGN-042" .runeDeck
+  let (s, _) ← put s p "VEN-074" .base
+  let s := s.modObj first (fun o => { o with runeDomain := some .calm, exhausted := false })
+  let s := s.modObj second (fun o => { o with runeDomain := some .calm, exhausted := true })
+  let s := s.modObj opposing (fun o => { o with runeDomain := some .mind, exhausted := false })
+  let check (seat : PlayerId) (runes : List ReplayObservedRune) :=
+    let fact := ReplayObservationFact.runeStates seat runes
+    match (Lean.fromJson? (Lean.toJson fact) : Except String ReplayObservationFact) with
+    | .ok decoded => (ReplayObservation.checkAt [{ checkpoint := 7, facts := [decoded] }] 7 s).isOk
+    | .error _ => false
+  let ready : ReplayObservedRune := ⟨cid "OGN-042", false⟩
+  let exhausted : ReplayObservedRune := ⟨cid "OGN-042", true⟩
+  return check p [ready, exhausted] && check p [exhausted, ready] &&
+    check q [⟨cid "OGN-089", false⟩] && !check p [ready, ready] &&
+    !check p [ready] && !check p [ready, exhausted, ready] &&
+    !check ⟨s.playerCount⟩ [] : Option Bool).getD false
+
 -- A played card still has its recorded code if it moved again within the same answer.
 #guard (do
   let s ← lab
