@@ -803,6 +803,59 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Focus pass must name one mapped Battlefield"):
             extract_paid_spells(replay, alignment)
 
+    def test_batched_gold_funding_checks_unit_and_spell_payments(self):
+        gold = {"id": "spent", "name": "Gold", "source": "token", "type": "Gear", "exhausted": False}
+        kept = {**gold, "id": "untouched", "exhausted": True}
+        rune = {"id": "rune", "cardCode": "OGN-214", "exhausted": False}
+        for kind, code, final_action, importer in (("unit", "SFD-176", "move_card", extract_paid_units),
+                                                    ("spell", "OGN-209", "chain_add", extract_paid_spells)):
+            with self.subTest(kind=kind):
+                card = {"id": "played", "cardCode": code, "type": kind}
+                before = {"base": [gold, kept], "hand": [card], "runeArea": [rune], "runeDeck": [],
+                          "floatingEnergy": 0, "floatingPower": 0}
+                paid = {**before, "base": [kept], "runeArea": [{**rune, "exhausted": True}]}
+                placed = {**paid, "hand": []}
+                chain = []
+                if kind == "unit":
+                    placed["base"] = [kept, {**card, "exhausted": True}]
+                    row = {"placementFrame": 2}
+                else:
+                    chain = [{"id": "chain", "byPlayerId": "actor", "sourceCardId": "played",
+                              "fromZone": "hand", "card": card}]
+                    row = {"declarationFrame": 2, "choice": "plain", "targets": []}
+                log = {"id": "payment", "authorPlayerId": "actor", "actionKind": "resource",
+                       "text": "Player paid 1E / 1P — Exhaust 1 · Gold."}
+                frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+                    "phase": "in_game", "activeTurnStep": "main", "turnNumber": 1, "activeTurnPlayerId": "actor",
+                    "players": [{"seat": 0, "id": "actor", "board": board}],
+                    "chainEntries": chain if index == 2 else [], "log": [log] if index else [],
+                }} for index, (action, board) in enumerate(zip(("earlier", "payment_batch", final_action),
+                                                              (before, paid, placed), strict=True))]
+                replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+                row.update(paymentFrame=1, top="last", goldDomain="order")
+                alignment = {"seats": [{"source": 0, "target": 1}], "plays": [row]}
+                [result] = importer(replay, alignment)
+                exhaust, add, play = result["answers"]
+                self.assertEqual(exhaust["inferredCardPick"]["choice"]["kind"], "runeExhaust")
+                self.assertEqual(add["inferredAbilityUse"]["activation"], {
+                    "seat": {"n": 1}, "kind": "add", "ability": 0, "targets": [],
+                    "source": {"card": {"code": "SFD-T03"}, "exhausted": False, "location": {
+                        "zone": {"zone": {"player": {"p": {"n": 1}, "k": "base"}}},
+                    }}, "payment": {"energy": 0, "power": []},
+                })
+                self.assertEqual(play["inferredCardPlay"]["play"]["payment"], {"energy": 1, "power": ["order"]})
+                gold["exhausted"] = True
+                with self.assertRaisesRegex(ValueError, "Gold token must be ready"):
+                    importer(replay, alignment)
+                gold["exhausted"] = False
+                log["text"] = "Player paid 1E / 1P — Exhaust 1 · Gold · Gold."
+                with self.assertRaisesRegex(ValueError, "one logged Gold payment"):
+                    importer(replay, alignment)
+                log["text"] = "Player paid 1E / 1P — Exhaust 1 · Gold."
+                paid["base"] = [{**kept, "exhausted": False}]
+                with self.assertRaisesRegex(ValueError, "must remove one Base token"):
+                    importer(replay, alignment)
+
     def test_off_turn_spell_keeps_surplus_energy_from_two_recycled_runes(self):
         runes = [{"id": name, "cardCode": "OGN-126", "exhausted": False} for name in ("one", "two")]
         unit = {"id": "defender", "cardCode": "OGN-199", "type": "unit", "exhausted": True}

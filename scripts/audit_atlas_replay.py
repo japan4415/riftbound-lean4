@@ -810,7 +810,7 @@ def unit_exhaustions(graph: ReplayGraph, boards: list[dict], seat: dict, catalog
 def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, payment: int, placement: int,
                        catalog: ObservationCardCatalog, recorded_cost: tuple[int, Counter] | None,
                        top: str, destination: str, field: dict | None,
-                       correction: tuple[int, list[dict], list[dict]] | None) -> dict:
+                       correction: tuple[int, list[dict], list[dict]] | None, gold_domain: str | None) -> dict:
     label = f"RiftAtlas frames {payment} and {placement}"
 
     def read(board: dict, name: str) -> dict[str, dict]:
@@ -820,13 +820,23 @@ def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, paym
     unused = ()
     if recorded_cost is not None:
         energy, domains = recorded_cost
-        unused = tuple(key for key, spent in (("floatingEnergy", energy), ("floatingPower", domains)) if not spent)
+        spent = (("floatingEnergy", energy), ("floatingPower", domains or gold_domain))
+        unused = tuple(key for key, amount in spent if not amount)
     stable = ("legend", "deck", "trash", "banished", "base", *ATLAS_BATTLEFIELD_ZONES)
-    check_payment_zones(graph, boards, label, tuple(zone for zone in stable if zone != destination), unused)
+    changing = {destination} if gold_domain is None else {destination, "base"}
+    check_payment_zones(graph, boards, label, tuple(zone for zone in stable if zone not in changing), unused)
+    seat = {"n": target}
+    gold = None
+    if gold_domain is not None:
+        check_gold_removal(graph, before, paid, catalog, label)
+        gold = gold_add_answer(seat, payment, gold_domain)
+        if destination != "base":
+            check_payment_zones(graph, boards[1:], label, ("base",), unused)
 
     prior, after = read(paid, destination), read(placed, destination)
     additions = after.keys() - prior.keys()
-    if read(before, destination) != prior or len(additions) != 1 or any(after.get(identity) != value for identity, value in prior.items()):
+    if ((destination != "base" or gold is None) and read(before, destination) != prior
+            or len(additions) != 1 or any(after.get(identity) != value for identity, value in prior.items())):
         raise ValueError(f"{label}: existing destination occupants must stay unchanged while one Unit arrives")
     [arrived] = additions
     destinations = []
@@ -845,7 +855,6 @@ def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, paym
             or origin.get("hidden", False) or unit.get("hidden", False)):
         raise ValueError(f"{label}: the originating and placed Unit faces must match")
 
-    seat = {"n": target}
     base_zone = {"player": {"p": seat, "k": "base"}}
     zone = {"player": {"p": seat, "k": kind}}
     evidence = f"payment and Unit placement inferred from {label}"
@@ -855,6 +864,9 @@ def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, paym
     else:
         energy, domains = recorded_cost
         answers, facts = rune_payment_from_zones(graph, boards, top, catalog, energy, domains, seat, label)
+    if gold is not None:
+        answers.append(gold)
+        domains = domains + Counter({gold_domain: 1})
     if correction is not None:
         settled, answers, facts = correction
         evidence += f" with the Rune payment corrected through frame {settled}"
@@ -906,6 +918,9 @@ def extract_paid_units(raw: object, anchors: object) -> list[dict]:
             raise ValueError("a paid Unit's Rune Deck orientation must be first or last")
         actor, states, boards, target = payment_sequence(graph, frames, seats, payment, placement, "move_card", "placement")
         label = f"RiftAtlas frames {payment} and {placement}"
+        gold_domain = row.get("goldDomain")
+        if "goldDomain" in row and (not top or gold_domain not in catalog.rune_domains.values()):
+            raise ValueError(f"{label}: a batched Gold payment needs a goldDomain and Rune Deck orientation")
         destination = row.get("destination", "base")
         field = None
         if destination != "base":
@@ -915,17 +930,18 @@ def extract_paid_units(raw: object, anchors: object) -> list[dict]:
             log = actor_log_entry(graph, actor, states[1], states[2], label, "board")
             if not log.endswith(f" to {name}."):
                 raise ValueError(f"{label}: the placement log must name the mapped destination")
-        cost = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label) if top else None
+        cost = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label,
+                                   gold=gold_domain is not None) if top else None
         correction = None
         if "settledPaymentFrame" in row:
             settled = row["settledPaymentFrame"]
-            if not natural(settled) or not placement < settled < len(frames) or not cost or cost[1] or not cost[0]:
+            if not natural(settled) or not placement < settled < len(frames) or not cost or cost[1] or not cost[0] or gold_domain is not None:
                 raise ValueError(f"{label}: settledPaymentFrame needs an Exhaust-only payment log and a later frame")
             answers, facts = corrected_unit_payment(graph, frames, seats, states, boards, actor, target,
                                                      placement, settled, cost[0], top, catalog)
             correction = settled, answers, facts
         report.append(paid_unit_by_runes(graph, boards, target, payment, placement, catalog,
-                                         cost, top or "first", destination, field, correction))
+                                         cost, top or "first", destination, field, correction, gold_domain))
     return report
 
 
@@ -973,23 +989,28 @@ def actor_log_entry(graph: ReplayGraph, actor: str, before: dict, after: dict, l
     return records[0]
 
 
-def logged_rune_payment(record: str, label: str, surplus: int = 0) -> tuple[int, Counter]:
+def logged_rune_payment(record: str, label: str, surplus: int = 0, *, gold: bool = False) -> tuple[int, Counter]:
     match = re.fullmatch(r".+ paid (?:(\d+)E(?: / (\d+)P)?|(\d+)P) — (.+?)(?: \(\+([1-9]\d*)E\))?\.", record)
     if not match:
         raise ValueError(f"{label}: the resource log does not state a supported Rune payment")
     energy, power, detail = int(match[1] or 0), int(match[2] or match[3] or 0), match[4]
     exhaustion = 0
+    gold_count = 0
     domains: Counter[str] = Counter()
     for component in detail.split(" · "):
         if exhausted := re.fullmatch(r"Exhaust (\d+)", component):
             exhaustion += int(exhausted[1])
         elif recycled := re.fullmatch(r"Recycle (\d+) (Fury|Calm|Mind|Body|Chaos|Order) runes?", component):
             domains[recycled[2].lower()] += int(recycled[1])
+        elif component == "Gold":
+            gold_count += 1
         else:
             raise ValueError(f"{label}: the resource log includes an unsupported payment source")
     if int(match[5] or 0) != surplus:
         raise ValueError(f"{label}: the logged Energy surplus disagrees with the floating pool")
-    if energy != exhaustion or power != domains.total() or energy + power == 0:
+    if gold_count != int(gold):
+        raise ValueError(f"{label}: one logged Gold payment needs a goldDomain")
+    if energy != exhaustion or power != domains.total() + gold_count or energy + power == 0:
         raise ValueError(f"{label}: resource totals disagree with the logged Exhaust and Recycle actions")
     return energy, domains
 
@@ -1452,13 +1473,9 @@ def spell_exhaustion_group(graph: ReplayGraph, frames: list, seats: dict[int, in
     return [{"source": sources[0], "units": units}]
 
 
-def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict], actor: str, target: int,
-                       rune_end: int, gold_frame: int, has_token: bool, domain: str,
-                       catalog: ObservationCardCatalog, label: str) -> tuple[dict, list[dict]]:
-    check_payment_zones(graph, boards[:rune_end + 1], label, ("base",))
-    check_payment_zones(graph, boards[rune_end:], label, ("runeArea", "runeDeck"))
-    check_payment_zones(graph, boards[-2:], label, ("base",))
-    prior, paid = (source_zone(graph, board, "base", label) for board in boards[-3:-1])
+def check_gold_removal(graph: ReplayGraph, before: dict, after: dict, catalog: ObservationCardCatalog,
+                       label: str) -> None:
+    prior, paid = (source_zone(graph, board, "base", label) for board in (before, after))
     removed = prior.keys() - paid.keys()
     if len(removed) != 1 or paid != {key: card for key, card in prior.items() if key not in removed}:
         raise ValueError(f"{label}: the Gold operation must remove one Base token")
@@ -1466,16 +1483,29 @@ def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict
     gold = prior[identity]
     if token_code(catalog, gold) != "SFD-T03" or gold.get("exhausted") is not False:
         raise ValueError(f"{label}: the observed Gold token must be ready")
+
+
+def gold_add_answer(seat: dict, frame: int, domain: str) -> dict:
+    base = {"player": {"p": seat, "k": "base"}}
+    return {"inferredAbilityUse": {"activation": {"seat": seat, "kind": "add", "ability": 0,
+               "source": {"card": {"code": "SFD-T03"}, "location": {"zone": {"zone": base}}, "exhausted": False},
+               "targets": [], "payment": {"energy": 0, "power": []}},
+               "evidence": f"Gold Add inferred from RiftAtlas frame {frame} to fund {domain} Power"}}
+
+
+def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict], actor: str, target: int,
+                       rune_end: int, gold_frame: int, has_token: bool, domain: str,
+                       catalog: ObservationCardCatalog, label: str) -> tuple[dict, list[dict]]:
+    check_payment_zones(graph, boards[:rune_end + 1], label, ("base",))
+    check_payment_zones(graph, boards[rune_end:], label, ("runeArea", "runeDeck"))
+    check_payment_zones(graph, boards[-2:], label, ("base",))
+    check_gold_removal(graph, boards[-3], boards[-2], catalog, label)
     if not actor_log_entry(graph, actor, states[-3], states[-2], label, "board").endswith(" used a Gold token."):
         raise ValueError(f"{label}: the payment log must identify Gold")
     seat = {"n": target}
-    base = {"player": {"p": seat, "k": "base"}}
-    answer = {"inferredAbilityUse": {"activation": {"seat": seat, "kind": "add", "ability": 0,
-               "source": {"card": {"code": "SFD-T03"}, "location": {"zone": {"zone": base}}, "exhausted": False},
-               "targets": [], "payment": {"energy": 0, "power": []}},
-               "evidence": f"Gold Add inferred from RiftAtlas frame {gold_frame} to fund {domain} Power"}}
     facts = []
     if has_token:
+        prior, paid = (source_zone(graph, board, "base", label) for board in boards[-3:-1])
         before_token = source_zone(graph, boards[rune_end], "base", label)
         added = prior.keys() - before_token.keys()
         if len(added) != 1 or before_token != {key: card for key, card in prior.items() if key not in added}:
@@ -1489,8 +1519,8 @@ def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict
         if not log.endswith(f" played {token_name} token to base."):
             raise ValueError(f"{label}: the new Base token must match the creation log")
         known = [{"code": token} for card in paid.values() if token_code(catalog, card) == token]
-        facts.append({"zoneContains": {"zone": base, "cards": known}})
-    return answer, facts
+        facts.append({"zoneContains": {"zone": {"player": {"p": seat, "k": "base"}}, "cards": known}})
+    return gold_add_answer(seat, gold_frame, domain), facts
 
 
 def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
@@ -1516,8 +1546,9 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         if "goldFrame" in row and (not natural(gold) or not payment < gold == declaration - 1
                                    or domain not in catalog.rune_domains.values() or funding != "rune_batch"):
             raise ValueError("goldFrame needs preceding Rune operations, a goldDomain and the following declaration")
-        if "goldDomain" in row and gold is None:
-            raise ValueError("goldDomain needs an identified goldFrame")
+        batch_gold = "goldDomain" in row and funding == "payment_batch"
+        if "goldDomain" in row and gold is None and (not batch_gold or domain not in catalog.rune_domains.values()):
+            raise ValueError("goldDomain needs an identified goldFrame or a batched Gold payment")
         has_token = gold is not None and (graph.object(frames[gold - 1]) or {}).get("actionType") == "create_token"
         payment_end = gold - int(has_token) if gold is not None else declaration
         if payment_end <= payment or (funding != "rune_batch" and not (funding == "payment_batch" and declaration == payment + 1)):
@@ -1555,8 +1586,12 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         surplus = boards[1].get("floatingEnergy") if funding == "payment_batch" else 0
         energy_balance = [0, surplus, surplus] if natural(surplus) and surplus else None
         unchanged = ("legend", "champion", "deck", "trash", "banished", *ATLAS_BATTLEFIELD_ZONES)
-        check_payment_zones(graph, boards, label, unchanged + (("base",) if gold is None else ()), energy_balance=energy_balance)
+        check_payment_zones(graph, boards, label, unchanged + (("base",) if gold is None and not batch_gold else ()),
+                            energy_balance=energy_balance)
         check_payment_zones(graph, boards[:-1], label, ("hand",), energy_balance=energy_balance and energy_balance[:-1])
+        if batch_gold:
+            check_gold_removal(graph, boards[0], boards[1], catalog, label)
+            check_payment_zones(graph, boards[1:], label, ("base",), energy_balance=energy_balance and energy_balance[1:])
         chains = [graph.array(state.get("chainEntries")) for state in states]
         if any(chain != [] for chain in chains[:-1]) or chains[-1] is None or len(chains[-1]) != 1:
             raise ValueError(f"{label}: the declaration must add one Spell to an empty Chain")
@@ -1583,8 +1618,12 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                 answers.append(extra)
                 domains[domain] += 1
         else:
-            energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label, surplus)
+            energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label, surplus,
+                                                 gold=batch_gold)
             answers, facts = rune_payment_from_zones(graph, boards, row["top"], catalog, energy + surplus, domains, seat, label)
+            if batch_gold:
+                answers.append(gold_add_answer(seat, payment, domain))
+                domains[domain] += 1
             if surplus:
                 facts.append({"poolResource": {"seat": seat, "resource": "energy", "amount": surplus}})
         targets = (recorded_spell_targets(graph, frames, actor, seats, lanes, declaration, row["targetFrames"], entry, catalog, label)

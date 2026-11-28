@@ -220,6 +220,8 @@ Showdownで別の席がFocusをパスした直後に支払いを始めたSpell�
 
 Focusのパスが記録されていない2人対戦では、両席の表向きのUnitがいるBattlefieldを `"showdownBattlefield": "battlefieldB"` のように指定できる。術者が非ターンプレイヤーであることを元記録から確認し、`beforeFacts` に推定したFocusを出力する。Focusを渡す操作は再生時に入力する。支払いログに `(+1E)` のような余剰Energyがある場合は、支払い前後のプールと消耗・RecycleしたRuneを照合し、Spellを置いた直後に残るEnergyを `facts` に出力する。
 
+UnitやSpellの一括支払い `payment_batch` にGoldが記録されている場合は、`"goldDomain": "order"` のようにGoldで支払ったドメインと、Rune Deckの向き `top` を指定する。支払いの前後でBaseから準備状態のGoldが1個消えたことを確認し、Runeの操作、GoldのAdd、カードのプレイを順に出力する。
+
 Runeの支払いの直前に、LegendとUnitを個別に消耗させた記録は `exhaustFrames` にその位置を連続して指定する。割引を与えるLegendが1体のときに取り込める。Runeの操作に続けてGoldを使った場合は、宣言直前の `goldFrame` と、支払ったPowerのドメイン `goldDomain` を指定する。Goldの手前に誘発効果のトークン生成が記録されていれば、そのトークンを `postTriggerFacts` に出力する。この場合は、誘発効果が解決し、SpellがまだChainにある手番号に `facts` と `postTriggerFacts` を追加する。
 
 Runeを1枚Recycleして手札からカードを伏せた記録には、`--hide-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 76, "placementFrame": 78, "top": "last"}` のような行を入れた `plays` を指定する。支払い、手札で伏せる操作、Battlefieldへの移動が連続している必要がある。直後に手札へ戻して別のカードを同じBattlefieldへ伏せ直し、追加の支払いが記録されていない場合は、伏せ直したフレームを `correctionFrame` に指定できる。出力は1回の支払いと、最終的に伏せたカードを使う推定。`facts` でRune Deckの順序、Battlefieldの伏せ札の枚数、訂正の前にBaseへ出て残ったトークンを照合できる。効果を解決するためのPassなどは別に入力する。
