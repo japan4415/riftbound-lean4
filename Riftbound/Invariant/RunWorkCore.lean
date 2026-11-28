@@ -1116,6 +1116,86 @@ theorem Effect.ObservedFinite.becomeCopy (targets source : Selector) :
         split <;> exact .nil
     · contradiction
 
+private theorem counterObjTo_noAttach (destination : ZoneKind) (s : GameState) (id : ObjId) :
+    NoAttach (counterObjTo destination s id).2 := by
+  unfold counterObjTo
+  split
+  · split
+    · split
+      · split <;> exact .nil
+      · split
+        · unfold GameState.chainExitEvents
+          split
+          · simp [NoAttach]
+          · unfold Object.ownerMoveEvents
+            dsimp only
+            split <;> simp [NoAttach]
+        · exact .nil
+    · exact .nil
+  · exact .nil
+
+/-- A Counter applies the Chain exit replacement before returning to the invoking program. -/
+theorem Effect.ObservedFinite.counter (target : Selector) :
+    (Effect.prim (.counter target)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  apply Effect.SingleRun.selectedPrim (.counter target) target (fun _ _ => counterObj) rfl
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intros
+    rfl
+  · intro _ _ s id
+    exact counterObjTo_noAttach .trash s id
+
+private theorem Effect.SingleRun.counterToHand (target : Selector)
+    (direct : (Effect.prim (.counterToHand target)).pickSel? = none) :
+    (Effect.prim (.counterToHand target)).SingleRun := by
+  apply Effect.SingleRun.selectedPrim (.counterToHand target) target (fun _ _ => counterObjHand) direct
+  · intro s p src env more
+    simp only [runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intros
+    rfl
+  · intro _ _ s id
+    exact counterObjTo_noAttach .hand s id
+
+/-- Counter-to-hand can wait for a target or apply the chosen target's Chain exit. -/
+theorem Effect.ObservedFinite.counterToHand (target : Selector) :
+    (Effect.prim (.counterToHand target)).ObservedFinite :=
+  .selectedPrimitive (.counterToHand target) (Effect.SingleRun.counterToHand target)
+    (Effect.SingleRun.counterToHand (.var pickVar) rfl)
+
+private theorem Effect.SingleRun.setBaseMight (target : Selector) (amount : Amount)
+    (direct : (Effect.prim (.setBaseMight target amount)).pickSel? = none) :
+    (Effect.prim (.setBaseMight target amount)).SingleRun := by
+  apply Effect.SingleRun.directPrim (.setBaseMight target amount)
+  · intro s p src env more
+    simp only [runEffect, direct, runEffect1, runPrimEffect, effectDamageBatch?, permanentPlayEffects]
+    by_cases small : s.turnFx.length < 2 <;> simp only [small, ite_true, ite_false] <;> rfl
+  · intro s t p src env events outcome
+    cases value : amount.evalS s p src env with
+    | none => simp [applyPrim, value] at outcome
+    | some n =>
+      cases selected : target.eval s p src env with
+      | none => simp [applyPrim, value, onSelected, selected] at outcome
+      | some objects =>
+        simp only [applyPrim, value, Option.bind_some, onSelected, selected,
+          Option.map_some, Option.some.injEq] at outcome
+        rw [← (Prod.mk.inj outcome).2]
+        apply applyEach_noAttach (Riftbound.setBaseMight n) (fun state id => ?_) s objects
+        unfold Riftbound.setBaseMight
+        split <;> simp [NoAttach]
+
+/-- A Might assignment evaluates its amount after binding its target. -/
+theorem Effect.ObservedFinite.setBaseMight (target : Selector) (amount : Amount) :
+    (Effect.prim (.setBaseMight target amount)).ObservedFinite :=
+  .selectedPrimitive (.setBaseMight target amount) (Effect.SingleRun.setBaseMight target amount)
+    (Effect.SingleRun.setBaseMight (.var pickVar) amount rfl)
+
+/-- Banishing the top card registers permission and resumes the original Run. -/
+theorem Effect.ObservedFinite.banishTopForPlay : Effect.banishTopForPlay.ObservedFinite :=
+  Effect.SingleRun.observed (fun s p _ _ _ => ⟨(Riftbound.banishTopForPlay s p).1, (Riftbound.banishTopForPlay s p).2, rfl⟩)
+
 /-- Binning selected objects also records completion of any resolving Spell. -/
 theorem Effect.ObservedFinite.bin (sel : Selector) : (Effect.prim (.bin sel)).ObservedFinite :=
   .selectedPrimitive (.bin sel) (Effect.SingleRun.bin sel) (Effect.SingleRun.bin (.var pickVar) rfl)

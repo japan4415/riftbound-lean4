@@ -2885,11 +2885,13 @@ private meta def killedForPlay (events : List Event) (owner : PlayerId) (before 
   let other ← match passing.pending.head? with
     | some (.chainPass other _) => some other
     | _ => none
-  let ((predicting, _), disclosures) ←
-    (stepWithDisclosures 100 passing ⟨.player other, .pass⟩).toOption
+  let lastPass : Action := ⟨.player other, .pass⟩
+  let (run, _, _) ← chainActionRunPrefix? 8 passing lastPass
+  let .run _ _ _ program :: _ := run.pending | none
+  let ((predicting, _), disclosures) ← (stepWithDisclosures 100 passing lastPass).toOption
   let (kept, _) ← (step 100 predicting ⟨.player p, .predictPick first false⟩).toOption
   let (recycled, _) ← (step 100 predicting ⟨.player p, .predictPick first true⟩).toOption
-  return predicting.handN q == s.handN q + 1 && predicting.countIn q .trash "OGN-004" == 0 &&
+  return program.observedWorkSupported && predicting.handN q == s.handN q + 1 && predicting.countIn q .trash "OGN-004" == 0 &&
     disclosures.any (fun d => d.visibleTo p && !d.visibleTo q) &&
     (kept.zone deck).head? == some first && (recycled.zone deck).getLast? == some first
 

@@ -60,6 +60,18 @@ theorem Effect.ObservedFinite.recordNestedDeathDecision (root : ObjId) (used : L
   Effect.SingleRun.observed (fun s p _ _ _ =>
     ⟨s.addTurnFxOn p unit (.nestedDeathDecision root used choice groupScope), [], rfl⟩)
 
+/-- Granting a numeric keyword uses the amount evaluated at resolution. -/
+theorem Effect.ObservedFinite.grantNumericKeyword (objects : Selector) (keyword : Keyword)
+    (amount : Amount) (duration : Duration) :
+    (Effect.grantNumericKeyword objects keyword amount duration).ObservedFinite := by
+  apply Effect.ObservedFinite.ofPrograms
+  intro s p src env more
+  cases value : amount.evalS s p src env with
+  | none => exact ⟨.nil, .nil, by simp only [runEffect, Effect.pickSel?, runEffect1, value]; rfl⟩
+  | some n =>
+    exact ⟨_, .cons (Effect.ObservedFinite.grant objects (.keyword .it ⟨keyword, .amount n⟩) duration) .nil,
+      by simp only [runEffect, Effect.pickSel?, runEffect1, value, EffectList.append]⟩
+
 /-- A linked prefix can be a Move or one of the supported first actions that pays a cost. -/
 def Prim.linkedWorkSupported : Prim → Bool
   | .move .. => true
@@ -76,6 +88,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .nop | .retainTargetSet _ | .prim (.gainXP ..) | .prim (.draw ..) | .prim (.discard ..)
   | .prim (.score ..) | .prim (.win _)
   | .prim (.ready _) | .prim (.exhaust _) | .prim (.buff _) | .prim (.stun _)
+  | .prim (.counter _) | .prim (.counterToHand _) | .prim (.setBaseMight ..)
   | .prim (.returnToHand _) | .prim (.banish _) | .prim (.topdeck _) | .prim (.bin _) | .prim (.castInline _)
   | .prim (.move ..) | .prim (.swapPlaces ..) | .prim (.recall ..) | .forceMoveToBattlefield ..
   | .prim (.copyAttachedFrom _) | .prim (.detach _) | .prim (.becomeCopy ..) | .prim (.kill _)
@@ -90,6 +103,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.revealTop _) | .prim (.revealTopNow _)
   | .nameCard _ | .rememberNamedCard _ | .guessCardType ..
   | .prim (.deal ..) | .prim (.exchangeDamage ..) | .prim (.markOn ..) | .grant ..
+  | .grantNumericKeyword .. | .banishTopForPlay
   | .splitDamage .. | .splitUnitDamage .. | .applySplitDamage .. | .applyUnitSplitDamage ..
   | .resolveEffectDamage .. | .chooseDamageReplacement .. | .orderCombatDamage .. | .endCombatDamage ..
   | .chooseDeathBanisher .. | .chooseDeathGear .. | .chooseDeathFree ..
@@ -151,6 +165,9 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case exhaust selector => exact Effect.ObservedFinite.exhaust selector
     case buff selector => exact Effect.ObservedFinite.buff selector
     case stun selector => exact Effect.ObservedFinite.stun selector
+    case counter target => exact Effect.ObservedFinite.counter target
+    case counterToHand target => exact Effect.ObservedFinite.counterToHand target
+    case setBaseMight target amount => exact Effect.ObservedFinite.setBaseMight target amount
     case returnToHand selector => exact Effect.ObservedFinite.returnToHand selector
     case banish selector => exact Effect.ObservedFinite.banish selector
     case topdeck selector => exact Effect.ObservedFinite.topdeck selector
@@ -225,6 +242,9 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case paySelected cost body gearPower => exact .paySelected cost gearPower (body.observedFinite_of_supported supported)
   case may body => exact .may body
   case chooseObject side place filters body => exact .chooseObject side place filters body
+  case grantNumericKeyword objects keyword amount duration =>
+    exact Effect.ObservedFinite.grantNumericKeyword objects keyword amount duration
+  case banishTopForPlay => exact Effect.ObservedFinite.banishTopForPlay
   case retainTargetSet groups => exact .retainTargetSet groups
   case grant target modification duration => exact .grant target modification duration
   case splitDamage targets total => exact .splitDamage targets total
