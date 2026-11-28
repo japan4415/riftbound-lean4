@@ -2,12 +2,85 @@ import unittest
 from copy import deepcopy
 
 from audit_atlas_replay import (
-    audit, extract_hides, extract_mulligan_answers, extract_observations, extract_paid_spells, extract_paid_units,
-    extract_shuffle_candidates,
+    ReplayGraph, audit, audit_timeline, extract_hides, extract_mulligan_answers, extract_observations,
+    extract_paid_spells, extract_paid_units, extract_shuffle_candidates, retained_replay,
 )
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
+    def test_timeline_restores_groups_and_projects_both_source_formats(self):
+        def frame(action, score, log, **state):
+            return {"index": len(frames), "actionType": action, "state": {
+                "turnNumber": 4, "score": score, "log": [
+                    {"id": identity, "actionKind": kind} for identity, kind in log
+                ], "updatedAt": len(frames), **state,
+            }}
+
+        start = ("start", "turn")
+        advance = ("score", "score")
+        focus = ("focus", "battle")
+        frames = []
+        frames.append(frame("earlier", 0, [start]))
+        frames.append(frame("score", 1, [advance, start]))
+        frames.append(frame("pass", 1, [focus, advance, start]))
+        frames.append(frame("play", 3, [("abandoned", "board"), focus, advance, start], hidden="abandoned card"))
+        frames.append(frame("rewind_last_action", 1, [("undo1", "rewind"), focus, advance]))
+        frames.append(frame("rewind_last_action", 0, [("undo2", "rewind"), start]))
+        frames.append(frame("forward_last_rewind", 1, [("forward1", "forward"), ("undo1", "rewind"), focus, advance]))
+        frames.append(frame("play", 2, [("retained", "board"), ("forward1", "forward"), focus, advance]))
+        replay = {"frames": frames}
+        plain = {"format": "riftatlas-replay", "version": 1, "replay": replay}
+        nodes = []
+
+        def pack(value):
+            if isinstance(value, list):
+                node = ["a", [pack(item) for item in value]]
+            elif isinstance(value, dict):
+                node = ["o", [[name, pack(field)] for name, field in value.items()]]
+            else:
+                return value
+            ref = {"r": len(nodes)}
+            nodes.append(node)
+            return ref
+
+        root = pack(replay)
+        packed = {"format": "riftatlas-replay", "version": 2, "nodes": nodes, "root": root}
+        for source in (plain, packed):
+            with self.subTest(version=source["version"]):
+                graph = ReplayGraph(source)
+                report = audit_timeline(graph)
+                self.assertIsNone(report["unresolved"])
+                self.assertEqual(report["resolvedThrough"], 7)
+                self.assertEqual(report["retainedFrames"], [0, 1, 2, 7])
+                self.assertEqual(report["discardedFrames"], [3])
+                self.assertEqual([(row["restoredFrame"], row["affectedFrames"]) for row in report["transitions"]],
+                                 [(2, [3]), (0, [1, 2]), (2, [1, 2])])
+                retained = retained_replay(graph, report)
+                projected = ReplayGraph(retained)
+                self.assertEqual([projected.object(ref)["index"] for ref in projected.frames()], [0, 1, 2, 7])
+                self.assertEqual(audit_timeline(projected)["retainedFrames"], [0, 1, 2, 3])
+                self.assertNotIn("abandoned card", repr(retained))
+
+    def test_timeline_keeps_ambiguity_and_rejects_forward_after_a_fork(self):
+        def frame(action, position):
+            return {"actionType": action, "state": {"position": position, "log": []}}
+
+        frames = [frame("opening", 0), frame("first", 1), frame("second", 1), frame("advance", 2),
+                  frame("rewind_last_action", 1)]
+        graph = ReplayGraph({"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}})
+        report = audit_timeline(graph)
+        self.assertEqual(report["unresolved"], {"sourceFrame": 4, "operation": "rewind", "candidates": [1, 2]})
+        self.assertEqual(report["resolvedThrough"], 3)
+        self.assertEqual(report["discardedFrames"], [])
+        with self.assertRaisesRegex(ValueError, "frame 4 has no uniquely supported restoration"):
+            retained_replay(graph, report)
+
+        frames[:] = [frame("opening", 0), frame("advance", 1), frame("rewind_last_action", 0),
+                     frame("fork", 2), frame("forward_last_rewind", 1)]
+        report = audit_timeline(graph)
+        self.assertEqual(report["unresolved"], {"sourceFrame": 4, "operation": "forward", "candidates": []})
+        self.assertEqual(report["retainedFrames"], [0, 3])
+
     def test_opening_counts_shared_and_masked_entries_without_emitting_private_data(self):
         replay = {
             "format": "riftatlas-replay",

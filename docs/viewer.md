@@ -154,6 +154,10 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 リストの文字列や結果欄の有無、山札にカードコードがあることは、登録リストや並び順の完全性を保証しない。元ファイルのフレーム番号は Lean の手番号と別なので、操作と観測を転記してから照合する。`nodes` と `root` を持つ本体の書き出しと、`version: 1` の `replay.frames` に状態が入った書き出しを読める。映像から作られた記録では、画面で確認できた情報を観測として使う。拡張機能のパッチ記録は別形式。 [RiftAtlas 本体の書き出し](https://riftatlas.com/changelog/2026/week/43) [Riftbound Replay Studio](https://riftbound-visualizer.vercel.app/) [拡張機能のパッチ記録](https://github.com/EagleVee/riftatlas-replay/blob/main/docs/replay-format.md)
 
+巻き戻しとForwardが記録されている場合は、`--timeline` で、最後に残ったフレームと各操作の復帰先を確認できる。復帰先は状態全体と履歴ログを照合して求める。更新時刻と巻き戻し自体のログは照合対象から外し、履歴ログは両方に残る最新の部分を比較する。復帰先が一意に決まらない場合は、最初の該当フレームと候補が `unresolved` に入り、`resolvedThrough` までの経路を出力する。
+
+すべての復帰先が決まった記録には `--retained-replay` を使え、最後に残ったフレームだけを含むリプレイJSONを出力する。後続の取り込みでは、このJSON内での0始まりの位置を使う。`--timeline` の `retainedFrames` で元ファイルの位置に戻せる。フレーム内の `index` などの出典情報は元の値を保つ。どちらの機能も、個々の操作の合法性はLeanの照合に委ねる。
+
 席と手番号の対応が分かっている場合は、同じコマンドに `--observations ALIGNMENT.json` を付けて、照合に使える観測を出力できる。
 
 ```json

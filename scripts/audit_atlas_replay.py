@@ -16,6 +16,7 @@ DECK_LIST_FIELDS = ("deck", "submittedDeck", "registeredDeck")
 OPENING_ZONES = {"hand": "hand", "mainDeck": "deck", "runeDeck": "runeDeck"}
 PUBLIC_ZONES = ("base", "trash")
 ATLAS_BATTLEFIELD_ZONES = ("battlefieldA", "battlefieldB", "battlefieldC")
+TIMELINE_ACTIONS = {"rewind_last_action": "rewind", "forward_last_rewind": "forward"}
 LOGICAL_CARDS = Path(__file__).resolve().parents[1] / "data/cards/logical.json"
 
 
@@ -79,6 +80,130 @@ class ReplayGraph:
         if not frames:
             raise ValueError("the replay has no source frames")
         return frames
+
+
+class TimelineKeys:
+    """Compare JSON values by their contents, even if a packed snapshot uses different node references."""
+
+    def __init__(self, graph: ReplayGraph):
+        self.graph = graph
+        self.values: dict[tuple, int] = {}
+        self.nodes: dict[int, int] = {}
+        self.visit: set[int] = set()
+
+    def key(self, value: object) -> int:
+        if self.graph.nodes is not None and isinstance(value, dict) and set(value) == {"r"}:
+            index = value["r"]
+            resolved = self.graph.resolve(value)
+            if index in self.visit:
+                raise ValueError("a timeline snapshot contains a cyclic replay reference")
+            if index not in self.nodes:
+                self.visit.add(index)
+                self.nodes[index] = self.key(resolved)
+                self.visit.remove(index)
+            return self.nodes[index]
+        if isinstance(value, dict):
+            shape = ("object", tuple((name, self.key(field)) for name, field in sorted(value.items())))
+        elif isinstance(value, list):
+            shape = ("array", tuple(self.key(field) for field in value))
+        else:
+            shape = ("value", json.dumps(value))
+        return self.values.setdefault(shape, len(self.values))
+
+    def snapshot(self, state: dict) -> tuple[int, tuple[int, ...]]:
+        board = self.key({name: value for name, value in state.items() if name not in ("log", "updatedAt")})
+        logs = tuple(self.key(ref) for ref in self.graph.array(state.get("log")) or []
+                     if (self.graph.object(ref) or {}).get("actionKind") not in ("rewind", "forward"))
+        return board, logs
+
+
+def matches_restored_snapshot(earlier: tuple[int, tuple[int, ...]], restored: tuple[int, tuple[int, ...]]) -> bool:
+    first, second = earlier[1], restored[1]
+    length = min(len(first), len(second))
+    return earlier[0] == restored[0] and first[:length] == second[:length]
+
+
+def audit_timeline(graph: ReplayGraph) -> dict:
+    frames = graph.frames()
+    keys = TimelineKeys(graph)
+    snapshots, active, ordinary, pending_forward, transitions = [], [], [], [], []
+    unresolved = None
+    for index, ref in enumerate(frames):
+        frame = graph.object(ref) or {}
+        action = frame.get("actionType")
+        operation = TIMELINE_ACTIONS.get(action) if isinstance(action, str) else None
+        snapshots.append(keys.snapshot(frame_state(graph, frames, index)))
+        if operation is None:
+            active.append(index)
+            ordinary.append(index)
+            pending_forward.clear()
+            continue
+
+        previous = active[-1] if active else None
+        if operation == "rewind":
+            candidates = [step for step in active[:-1] if matches_restored_snapshot(snapshots[step], snapshots[index])]
+            if len(candidates) != 1:
+                unresolved = {"sourceFrame": index, "operation": operation, "candidates": candidates}
+                break
+            [restored] = candidates
+            split = active.index(restored) + 1
+            affected = active[split:]
+            del active[split:]
+            pending_forward.append(affected)
+        else:
+            if not pending_forward or not matches_restored_snapshot(snapshots[pending_forward[-1][-1]], snapshots[index]):
+                unresolved = {"sourceFrame": index, "operation": operation, "candidates": []}
+                break
+            affected = pending_forward.pop()
+            active.extend(affected)
+            restored = active[-1]
+        transitions.append({"sourceFrame": index, "operation": operation, "previousFrame": previous,
+                            "restoredFrame": restored, "affectedFrames": affected})
+
+    retained = set(active)
+    return {"sourceFrames": len(frames), "resolvedThrough": len(snapshots) - (2 if unresolved else 1),
+            "retainedFrames": active, "discardedFrames": [index for index in ordinary if index not in retained],
+            "transitions": transitions, "unresolved": unresolved}
+
+
+def retained_replay(graph: ReplayGraph, timeline: dict) -> dict:
+    if (missing := timeline["unresolved"]) is not None:
+        raise ValueError(f"timeline frame {missing['sourceFrame']} has no uniquely supported restoration")
+    frames = graph.frames()
+    kept = [frames[index] for index in timeline["retainedFrames"]]
+    if graph.nodes is None:
+        return {"format": "riftatlas-replay", "version": graph.version, "replay": {**graph.root, "frames": kept}}
+
+    nodes, remapped, visiting = [], {}, set()
+
+    def emit(node: list) -> dict:
+        ref = {"r": len(nodes)}
+        nodes.append(node)
+        return ref
+
+    def copy(value):
+        if isinstance(value, dict) and set(value) == {"r"}:
+            index = value["r"]
+            resolved = graph.resolve(value)
+            if index in visiting:
+                raise ValueError("the retained replay contains a cyclic replay reference")
+            if index not in remapped:
+                visiting.add(index)
+                node = ["a", [copy(item) for item in resolved]] if isinstance(resolved, list) else [
+                    "o", [[name, copy(field)] for name, field in resolved.items()],
+                ]
+                remapped[index] = emit(node)
+                visiting.remove(index)
+            return remapped[index]
+        if isinstance(value, dict):
+            return {name: copy(field) for name, field in value.items()}
+        if isinstance(value, list):
+            return [copy(item) for item in value]
+        return value
+
+    kept_frames = emit(["a", [copy(ref) for ref in kept]])
+    root = emit(["o", [[name, kept_frames if name == "frames" else copy(value)] for name, value in graph.root.items()]])
+    return {"format": "riftatlas-replay", "version": graph.version, "nodes": nodes, "root": root}
 
 
 def has_list_text(player: dict, graph: ReplayGraph) -> bool:
@@ -1376,6 +1501,8 @@ def main() -> None:
                          help="extract Rune payments and a Spell declared from hand onto an empty Chain")
     options.add_argument("--hide-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a paid Hide and an optional immediate correction of the hidden card")
+    options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
+    options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     args = parser.parse_args()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
@@ -1397,6 +1524,10 @@ def main() -> None:
         elif args.hide_answers is not None:
             anchors = json.loads(args.hide_answers.read_text(encoding="utf-8"))
             report = extract_hides(raw, anchors)
+        elif args.timeline or args.retained_replay:
+            graph = ReplayGraph(raw)
+            timeline = audit_timeline(graph)
+            report = retained_replay(graph, timeline) if args.retained_replay else timeline
         else:
             report = audit(raw)
     except (OSError, ValueError, RecursionError) as error:
