@@ -236,6 +236,14 @@ inductive ReplayPlayChoice where
   | modeDestination (index : Nat) (place : ReplayUnitPlace)
 deriving DecidableEq, Repr, ToJson, FromJson
 
+/-- One elected Legend discount and the Units exhausted with that Legend. -/
+structure ReplaySpellExhaust where
+  /-- The source of the discount. -/
+  source : ReplayCardReference
+  /-- The Units paying the cost, independently of their order in the menu. -/
+  units : List ReplayCardReference
+deriving DecidableEq, Repr, ToJson, FromJson
+
 /-- A card play transcribed from the declaration without engine-generated object IDs. -/
 structure ReplayCardPlay where
   /-- The seat playing the card. -/
@@ -258,6 +266,8 @@ structure ReplayCardPlay where
   playerTarget? : Option PlayerId := none
   /-- The actual Power sources used for a separate Deflect surcharge, if observed. -/
   deflectPayment? : Option (List PowerBucket) := none
+  /-- The elected Exhaust discounts, including an explicit empty declaration if recorded. -/
+  spellExhausts? : Option (List ReplaySpellExhaust) := none
 deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- Which kind of activation the player declared. -/
@@ -544,24 +554,48 @@ private def ReplayGroupMove.resolve (move : ReplayGroupMove) (s : GameState) :
     | throw s!"seat {move.seat.n} has no legal group move to {(toJson move.destination).compress} for the recorded fee"
   return (action, matching.length == 1)
 
+private def replayExhaustionVisible (s : GameState) (id : ObjId) : Bool :=
+  s.inPlay.contains id || (s.locate id).any fun
+    | .player _ .legendZone => true
+    | _ => false
+
 private def ReplayCardReference.ofObject? (s : GameState) (id : ObjId) :
     Option ReplayCardReference := do
   let object ← s.obj? id
   let card ← object.kind.cardId?
   return {
     card, location? := replayCardLocation s id, controller? := some object.controller
-    exhausted? := if s.inPlay.contains id then some object.exhausted else none }
+    exhausted? := if replayExhaustionVisible s id then some object.exhausted else none }
 
 private def ReplayCardReference.matches (s : GameState) (ref : ReplayCardReference) (id : ObjId) : Bool :=
   (s.obj? id).any (fun object =>
     object.kind.cardId? == some ref.card && ref.location?.all (·.matches s id) &&
       ref.controller?.all (· == object.controller) &&
-      ref.exhausted?.all (fun exhausted => s.inPlay.contains id && exhausted == object.exhausted))
+      ref.exhausted?.all (fun exhausted => replayExhaustionVisible s id && exhausted == object.exhausted))
 
 private def ReplayCardReference.matchesOrdered (s : GameState)
     (recorded : List ReplayCardReference) (actual : List ObjId) : Bool :=
   recorded.length == actual.length &&
     (recorded.zip actual).all (fun (reference, id) => reference.matches s id)
+
+private def ReplayCardReference.matchesUnordered (s : GameState) :
+    List ReplayCardReference → List ObjId → Bool
+  | [], actual => actual.isEmpty
+  | reference :: rest, actual => actual.any fun id =>
+      reference.matches s id && matchesUnordered s rest (actual.erase id)
+
+private def ReplaySpellExhaust.ofGroup? (s : GameState) (group : ObjId × List ObjId) :
+    Option ReplaySpellExhaust := do
+  let source ← ReplayCardReference.ofObject? s group.1
+  let units ← group.2.mapM (ReplayCardReference.ofObject? s)
+  return { source, units }
+
+private def ReplaySpellExhaust.matchesGroups (s : GameState) :
+    List ReplaySpellExhaust → List (ObjId × List ObjId) → Bool
+  | [], actual => actual.isEmpty
+  | recorded :: rest, actual => actual.any fun group =>
+      recorded.source.matches s group.1 && ReplayCardReference.matchesUnordered s recorded.units group.2 &&
+        matchesGroups s rest (actual.erase group)
 
 private def ReplayHide.resolve (hide : ReplayHide) (s : GameState) : Except String Action := do
   let source : ReplayCardReference := {
@@ -606,11 +640,14 @@ def ReplayCardPlay.fromAction? (s : GameState) (action : Action) : Option Replay
   let .playCard id payment targets flowCost? discard pick := action.kind | none
   let source ← ReplayCardReference.ofObject? s id
   let targets ← targets.mapM (ReplayCardReference.ofObject? s)
+  let declared := pick.withoutDeflectPayment
+  let spellExhausts ← declared.spellExhausts.mapM (ReplaySpellExhaust.ofGroup? s)
   return {
     seat, source, targets, payment? := some payment, flowCost?
     discard? := ReplayPlayDiscard.ofObject? s discard, choice? := ReplayPlayChoice.ofPick? s pick
-    playerTarget? := pick.withoutDeflectPayment.playerTarget
-    deflectPayment? := s.spellDeflectSources seat id action.targetsOf payment pick }
+    playerTarget? := declared.playerTarget
+    deflectPayment? := s.spellDeflectSources seat id action.targetsOf payment pick
+    spellExhausts? := some spellExhausts }
 
 private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
     Except String (Action × Bool) := do
@@ -626,7 +663,8 @@ private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
         play.discard?.all (fun declared => declared.matches s discard) &&
         play.choice?.all (fun declared => some declared == ReplayPlayChoice.ofPick? s pick) &&
         play.playerTarget?.all (some · == pick.withoutDeflectPayment.playerTarget) &&
-        play.deflectPayment?.all (some · == s.spellDeflectSources play.seat id targets payment pick)
+        play.deflectPayment?.all (some · == s.spellDeflectSources play.seat id targets payment pick) &&
+        play.spellExhausts?.all (fun groups => ReplaySpellExhaust.matchesGroups s groups pick.withoutDeflectPayment.spellExhausts)
     | .activate id index payment targets discards targetPlayer banisher costObject =>
       play.source.location? == some (.zone (.player play.seat .championZone)) && play.source.matches s id &&
         (s.cardDef? id).any (fun card =>
@@ -634,7 +672,7 @@ private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
         targets.isEmpty && play.targets.isEmpty && discards.isEmpty && targetPlayer.isNone &&
         banisher.isNone && costObject.isNone && matchesPayment payment.base &&
         play.flowCost?.isNone && play.discard?.all (· == .none) && play.choice?.all (· == .plain) &&
-        play.playerTarget?.isNone && play.deflectPayment?.isNone
+        play.playerTarget?.isNone && play.deflectPayment?.isNone && play.spellExhausts?.all List.isEmpty
     | _ => false
   let some action := matching.head?
     | throw s!"seat {play.seat.n} has no legal play of {play.source.card.code} with the recorded declaration"

@@ -126,6 +126,8 @@ Basic Rune は `kind` を `runeExhaust` または `runeRecycle` として、使�
 
 カードのプレイは `observedCardPlay` の `play` に、プレイした `seat`、出したカード `source`、宣言順の対象 `targets` を指定できる。各カードを `{"card":{"code":"OGN-001"}}` で表し、観測できた `location`、`controller`、`exhausted` で候補を絞れる。支払いは `payment`、Flow の費用は `flowCost`、追加コストの捨て札は `discard`、最初のモードや移動先は `choice`、対象のプレイヤーは `playerTarget` で指定できる。入力例は `inspect` の `answerByCode` に出る。一致する合法手が複数なら `exact: false` になる。推定したプレイは `inferredCardPlay` の `play` と `evidence` に記録する。
 
+LegendとUnitを消耗させてSpellのコストを下げる場合は、`spellExhausts` にLegendの `source` と対応する `units` の組を並べる。組とUnitの記載順は問わない。消耗による割引を使わなかった記録には空配列を入れ、割引の有無が不明なら省略する。
+
 呪文や起動型能力の Deflect を別に支払った場合は、使った Power を `deflectPayment` に指定できる。例えば `[{"domain":{"value":"calm"}},"flexible"]` は Calm と虹 Power を1ずつ使った記録。支払いの候補が複数あれば、ビューアで対象を選んだ後に内訳から選ぶ。`inspect` で入力例を確認できる。
 
 起動型能力は `observedAbilityUse` の `activation` に `seat`、`kind`（`activated` または `add`）、`source`、能力の番号 `ability`、宣言順の `targets` を指定できる。カードはプレイの入力と同じ形式で表す。`inspect` の `answerByCode` には、支払い、捨て札、コストで使う物体、対象の席など、その候補から記録できる項目も出る。推定した場合は `inferredAbilityUse` の `activation` と `evidence` に記録する。
@@ -213,6 +215,8 @@ Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
 
 Showdownで別の席がFocusをパスした直後に支払いを始めたSpellには、`showdownFrame` にそのパスの位置を指定する。パスのログにあるBattlefieldを `battlefields` の対応付けで確認する。出力の `beforeFacts` は最初のRune操作の直前に置き、その席が実際にFocusを持つことをLeanで照合する。
+
+Runeの支払いの直前に、LegendとUnitを個別に消耗させた記録は `exhaustFrames` にその位置を連続して指定する。割引を与えるLegendが1体のときに取り込める。Runeの操作に続けてGoldを使った場合は、宣言直前の `goldFrame` と、支払ったPowerのドメイン `goldDomain` を指定する。Goldの手前に誘発効果のトークン生成が記録されていれば、そのトークンを `postTriggerFacts` に出力する。この場合は、誘発効果が解決し、SpellがまだChainにある手番号に `facts` と `postTriggerFacts` を追加する。
 
 Runeを1枚Recycleして手札からカードを伏せた記録には、`--hide-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 76, "placementFrame": 78, "top": "last"}` のような行を入れた `plays` を指定する。支払い、手札で伏せる操作、Battlefieldへの移動が連続している必要がある。直後に手札へ戻して別のカードを同じBattlefieldへ伏せ直し、追加の支払いが記録されていない場合は、伏せ直したフレームを `correctionFrame` に指定できる。出力は1回の支払いと、最終的に伏せたカードを使う推定。`facts` でRune Deckの順序、Battlefieldの伏せ札の枚数、訂正の前にBaseへ出て残ったトークンを照合できる。効果を解決するためのPassなどは別に入力する。
 

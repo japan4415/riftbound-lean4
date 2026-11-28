@@ -564,6 +564,58 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "remove that Spell from hand"):
             extract_paid_spells(replay, alignment)
 
+    def test_spell_discount_keeps_exhausted_objects_and_gold_separate_from_trigger(self):
+        spell = {"id": "anthem", "cardCode": "RAD-134", "type": "spell"}
+        legend = {"id": "legend", "cardCode": "RAD-151", "name": "Legend", "type": "legend", "exhausted": False}
+        unit = {"id": "porobot", "cardCode": "VEN-058", "name": "Porobot", "type": "unit", "exhausted": False}
+        recruit = {"id": "recruit", "source": "token", "name": "Recruit", "type": "Unit", "exhausted": True}
+        gold = {"id": "gold", "source": "token", "name": "Gold", "type": "Gear", "exhausted": False}
+        start = {"hand": [spell], "legend": [legend], "base": [gold, unit, {**recruit, "id": "first", "exhausted": False}],
+                 "runeArea": [{"id": "rune", "cardCode": "OGN-089", "exhausted": False}],
+                 "runeDeck": [], "floatingEnergy": 0, "floatingPower": 0}
+        exhaust = lambda cards: [{**card, "exhausted": True} for card in cards]
+        unit_paid = {**start, "base": [gold, *exhaust(start["base"][1:2]), start["base"][2]]}
+        two_paid = {**unit_paid, "base": [gold, *exhaust(start["base"][1:])]}
+        legend_paid = {**two_paid, "legend": exhaust([legend])}
+        rune_paid = {**legend_paid, "runeArea": exhaust(start["runeArea"])}
+        created = {**rune_paid, "base": [*rune_paid["base"], recruit]}
+        gold_paid = {**created, "base": created["base"][1:]}
+        placed = {**gold_paid, "hand": []}
+        chain = {"id": "spell", "byPlayerId": "actor", "sourceCardId": "anthem", "fromZone": "hand", "card": spell}
+        steps = [("earlier", ""), ("toggle_exhausted", "exhausted Porobot."), ("toggle_exhausted", "exhausted Recruit."),
+                 ("toggle_exhausted", "exhausted Legend."), ("rune_batch", "exhausted 1 Mind rune."),
+                 ("create_token", "played Recruit token to base."), ("toggle_exhausted", "used a Gold token."),
+                 ("chain_add", "played Raucous Anthem from hand.")]
+        boards = (start, unit_paid, two_paid, legend_paid, rune_paid, created, gold_paid, placed)
+        logs = [{"id": str(index), "authorPlayerId": "actor", "actionKind": "resource" if kind == "rune_batch" else "board",
+                 "text": f"Player {message}"} for index, (kind, message) in enumerate(steps) if message]
+        frames = [{"actionType": action, "actorPlayerId": "actor", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "turnNumber": 12, "activeTurnPlayerId": "actor",
+            "players": [{"seat": 0, "id": "actor", "board": board}], "log": logs[:index],
+            "chainEntries": [chain] if action == "chain_add" else [],
+        }} for index, ((action, _), board) in enumerate(zip(steps, boards, strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        row = {"exhaustFrames": [1, 2, 3], "paymentFrame": 4, "goldFrame": 6, "goldDomain": "order",
+               "declarationFrame": 7, "top": "last", "targets": [], "choice": "plain"}
+        alignment = {"seats": [{"source": 0, "target": 1}], "plays": [row]}
+        [result] = extract_paid_spells(replay, alignment)
+        rune, add, play = result["answers"]
+        self.assertEqual(rune["inferredCardPick"]["choice"]["card"]["code"], "OGN-089")
+        self.assertEqual(add["inferredAbilityUse"]["activation"]["source"]["card"]["code"], "SFD-T03")
+        play = play["inferredCardPlay"]["play"]
+        self.assertEqual(play["payment"], {"energy": 1, "power": ["order"]})
+        [group] = play["spellExhausts"]
+        self.assertEqual(group["source"]["card"]["code"], "RAD-151")
+        self.assertEqual([card["card"]["code"] for card in group["units"]], ["VEN-058", "VEN-T04"])
+        self.assertEqual(result["postTriggerFacts"][0]["zoneContains"]["cards"], [{"code": "VEN-T04"}, {"code": "VEN-T04"}])
+        logs[5]["text"] = "Player removed a different token."
+        with self.assertRaisesRegex(ValueError, "payment log must identify Gold"):
+            extract_paid_spells(replay, alignment)
+        logs[5]["text"] = "Player used a Gold token."
+        row["exhaustFrames"] = [1, 3]
+        with self.assertRaisesRegex(ValueError, "exhaustFrames must be consecutive"):
+            extract_paid_spells(replay, alignment)
+
     def test_unit_placement_with_mixed_rune_payment_observes_recycled_deck(self):
         unit = {"id": "unit", "cardCode": "SFD-176", "type": "unit"}
         order = {"id": "order", "cardCode": "OGN-214", "exhausted": False}

@@ -1261,6 +1261,90 @@ def recorded_spell_targets(graph: ReplayGraph, frames: list, actor: str, seats: 
     return targets
 
 
+def spell_exhaustion_group(graph: ReplayGraph, frames: list, seats: dict[int, int], lanes: dict[str, int],
+                           actor: str, target: int, payment: int, indices: object, catalog: ObservationCardCatalog,
+                           label: str) -> list[dict]:
+    if (not isinstance(indices, list) or not indices or not all(natural(index) for index in indices)
+            or not 0 < indices[0] < payment or indices != list(range(indices[0], payment))):
+        raise ValueError(f"{label}: exhaustFrames must be consecutive immediately before paymentFrame")
+    states = [frame_state(graph, frames, index) for index in [indices[0] - 1, *indices]]
+    boards, _ = actor_main_boards(graph, states, actor, seats, "Spell Exhaust discount", active=states[0].get("activeTurnPlayerId"))
+    check_payment_zones(graph, boards, label, ("hand", "champion", "runeArea", "runeDeck", "deck", "trash", "banished"))
+    sources, units = [], []
+    for offset, index in enumerate(indices):
+        frame = graph.object(frames[index]) or {}
+        step = f"RiftAtlas frame {index}"
+        if (frame.get("actionType"), frame.get("actorPlayerId")) != ("toggle_exhausted", actor):
+            raise ValueError(f"{step}: expected the Spell actor's Exhaust operation")
+        changed = []
+        for zone in ("legend", "base", *ATLAS_BATTLEFIELD_ZONES):
+            prior, after = (source_zone(graph, board, zone, step) for board in boards[offset:offset + 2])
+            if prior.keys() != after.keys():
+                raise ValueError(f"{step}: discount Exhaust must keep the same Board occupants")
+            changed.extend((zone, key, before, after[key]) for key, before in prior.items() if before != after[key])
+        if len(changed) != 1:
+            raise ValueError(f"{step}: discount Exhaust must change one ready card")
+        [(zone, identity, old, new)] = changed
+        if old.get("exhausted") is not False or old.get("hidden", False) or new != {**old, "exhausted": True}:
+            raise ValueError(f"{step}: discount payment must only exhaust the identified card")
+        log = actor_log_entry(graph, actor, states[offset], states[offset + 1], step, "board")
+        name = old.get("name")
+        if not isinstance(name, str) or not log.endswith(f" exhausted {name}."):
+            raise ValueError(f"{step}: Exhaust log must name the selected card")
+        if zone == "legend" and str(old.get("type")).lower() == "legend" and (code := catalog.identify(old)):
+            sources.append({"card": {"code": code}, "exhausted": False, "location": {"zone": {
+                "zone": {"player": {"p": {"n": target}, "k": "legendZone"}},
+            }}})
+        elif str(old.get("type")).lower() == "unit":
+            units.append(board_target_reference(graph, states[0], seats, lanes, identity, catalog, step))
+        else:
+            raise ValueError(f"{step}: a discount payment must identify a Legend or Unit")
+    if len(sources) != 1 or not units:
+        raise ValueError(f"{label}: the exhausted Units must correspond to one named Legend")
+    return [{"source": sources[0], "units": units}]
+
+
+def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict], actor: str, target: int,
+                       rune_end: int, gold_frame: int, has_token: bool, domain: str,
+                       catalog: ObservationCardCatalog, label: str) -> tuple[dict, list[dict]]:
+    check_payment_zones(graph, boards[:rune_end + 1], label, ("base",))
+    check_payment_zones(graph, boards[rune_end:], label, ("runeArea", "runeDeck"))
+    check_payment_zones(graph, boards[-2:], label, ("base",))
+    prior, paid = (source_zone(graph, board, "base", label) for board in boards[-3:-1])
+    removed = prior.keys() - paid.keys()
+    if len(removed) != 1 or paid != {key: card for key, card in prior.items() if key not in removed}:
+        raise ValueError(f"{label}: the Gold operation must remove one Base token")
+    [identity] = removed
+    gold = prior[identity]
+    if token_code(catalog, gold) != "SFD-T03" or gold.get("exhausted") is not False:
+        raise ValueError(f"{label}: the observed Gold token must be ready")
+    if not actor_log_entry(graph, actor, states[-3], states[-2], label, "board").endswith(" used a Gold token."):
+        raise ValueError(f"{label}: the payment log must identify Gold")
+    seat = {"n": target}
+    base = {"player": {"p": seat, "k": "base"}}
+    answer = {"inferredAbilityUse": {"activation": {"seat": seat, "kind": "add", "ability": 0,
+               "source": {"card": {"code": "SFD-T03"}, "location": {"zone": {"zone": base}}, "exhausted": False},
+               "targets": [], "payment": {"energy": 0, "power": []}},
+               "evidence": f"Gold Add inferred from RiftAtlas frame {gold_frame} to fund {domain} Power"}}
+    facts = []
+    if has_token:
+        before_token = source_zone(graph, boards[rune_end], "base", label)
+        added = prior.keys() - before_token.keys()
+        if len(added) != 1 or before_token != {key: card for key, card in prior.items() if key not in added}:
+            raise ValueError(f"{label}: the extra frame must add one Base token without other changes")
+        [identity] = added
+        token = token_code(catalog, prior[identity])
+        if token is None:
+            raise ValueError(f"{label}: the extra Base token is not identified")
+        token_name = prior[identity]["name"]
+        log = actor_log_entry(graph, actor, states[rune_end], states[rune_end + 1], label, "board")
+        if not log.endswith(f" played {token_name} token to base."):
+            raise ValueError(f"{label}: the new Base token must match the creation log")
+        known = [{"code": token} for card in paid.values() if token_code(catalog, card) == token]
+        facts.append({"zoneContains": {"zone": base, "cards": known}})
+    return answer, facts
+
+
 def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
     graph = ReplayGraph(raw)
     frames = graph.frames()
@@ -1280,7 +1364,15 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         if not natural(payment) or not natural(declaration) or not 0 < payment < declaration < len(frames):
             raise ValueError("the alignment needs paymentFrame before declarationFrame and a preceding state")
         funding = (graph.object(frames[payment]) or {}).get("actionType")
-        if funding != "rune_batch" and not (funding == "payment_batch" and declaration == payment + 1):
+        gold, domain = row.get("goldFrame"), row.get("goldDomain")
+        if "goldFrame" in row and (not natural(gold) or not payment < gold == declaration - 1
+                                   or domain not in catalog.rune_domains.values() or funding != "rune_batch"):
+            raise ValueError("goldFrame needs preceding Rune operations, a goldDomain and the following declaration")
+        if "goldDomain" in row and gold is None:
+            raise ValueError("goldDomain needs an identified goldFrame")
+        has_token = gold is not None and (graph.object(frames[gold - 1]) or {}).get("actionType") == "create_token"
+        payment_end = gold - int(has_token) if gold is not None else declaration
+        if payment_end <= payment or (funding != "rune_batch" and not (funding == "payment_batch" and declaration == payment + 1)):
             raise ValueError("a Spell needs an adjacent payment_batch or consecutive rune_batch operations before declaration")
         if payment in used:
             raise ValueError("a payment frame was aligned more than once")
@@ -1292,13 +1384,23 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         if (row.get("top") not in ("first", "last") or not isinstance(row.get("choice"), (str, dict))
                 or ("targets" in row) == arrow_targets or (not arrow_targets and not isinstance(row["targets"], list))):
             raise ValueError("a paid Spell needs the Rune Deck orientation, targets, and declaration choice")
-        actor, states, boards, target = payment_sequence(graph, frames, seats, payment, declaration,
-                                                         "chain_add", "declaration", funding, showdown=focus is not None)
+        end_action = "chain_add" if gold is None else "create_token" if has_token else "toggle_exhausted"
+        actor, states, boards, target = payment_sequence(graph, frames, seats, payment, payment_end,
+                                                         end_action, "declaration", funding, showdown=focus is not None)
         label = f"RiftAtlas frames {payment} and {declaration}"
+        if gold is not None:
+            for index, action in ((gold, "toggle_exhausted"), (declaration, "chain_add")):
+                frame = graph.object(frames[index]) or {}
+                if (frame.get("actionType"), frame.get("actorPlayerId")) != (action, actor):
+                    raise ValueError(f"{label}: the Gold operation and Spell must belong to the same actor")
+            states.extend(frame_state(graph, frames, index) for index in range(payment_end + 1, declaration + 1))
+            boards, target = actor_main_boards(graph, states, actor, seats, "Gold-funded declaration",
+                                               active=states[0].get("activeTurnPlayerId") if focus is not None else actor)
         focus_fact = (showdown_before_payment(graph, frames, states, seats, lanes, focus, actor, target, catalog, label)
                       if focus is not None else None)
-        check_payment_zones(graph, boards, label,
-                            ("legend", "champion", "base", "deck", "trash", "banished", "battlefieldA", "battlefieldB", "battlefieldC"))
+        unchanged = ("legend", "champion", "deck", "trash", "banished", *ATLAS_BATTLEFIELD_ZONES)
+        check_payment_zones(graph, boards, label, unchanged + (("base",) if gold is None else ()))
+        check_payment_zones(graph, boards[:-1], label, ("hand",))
         chains = [graph.array(state.get("chainEntries")) for state in states]
         if any(chain != [] for chain in chains[:-1]) or chains[-1] is None or len(chains[-1]) != 1:
             raise ValueError(f"{label}: the declaration must add one Spell to an empty Chain")
@@ -1313,9 +1415,17 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                 or funded[identity].get("hidden", False) or {k: v for k, v in funded.items() if k != identity} != remaining):
             raise ValueError(f"{label}: the Chain declaration must remove that Spell from hand")
         seat = {"n": target}
+        post_trigger = []
         if funding == "rune_batch":
-            answers, facts, energy, domains = separate_rune_payments(graph, actor, states, boards, payment,
+            rune_end = payment_end - payment
+            rune_boards = boards if gold is None else boards[:rune_end + 1] + [boards[rune_end]]
+            answers, facts, energy, domains = separate_rune_payments(graph, actor, states, rune_boards, payment,
                                                                     row["top"], catalog, seat, label)
+            if gold is not None:
+                extra, post_trigger = gold_spell_payment(graph, boards, states, actor, target, rune_end, gold, has_token,
+                                                          domain, catalog, label)
+                answers.append(extra)
+                domains[domain] += 1
         else:
             energy, domains = logged_rune_payment(actor_log_entry(graph, actor, states[0], states[1], label), label)
             answers, facts = rune_payment_from_zones(graph, boards, row["top"], catalog, energy, domains, seat, label)
@@ -1323,15 +1433,21 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                    if arrow_targets else row["targets"])
         provenance = (f"targets inferred from arrows in frames {row['targetFrames']}; mode supplied by the transcription"
                       if arrow_targets else "targets and mode supplied by the transcription")
-        answers.append({"inferredCardPlay": {"play": {
+        play = {
             "seat": seat, "source": {"card": {"code": code}, "location": {"zone": {"zone": {"player": {"p": seat, "k": "hand"}}}}},
             "targets": targets, "choice": row["choice"],
             "payment": {"energy": energy, "power": sorted(domains.elements())}, "unorderedPower": True,
-        }, "evidence": f"Spell placed on the Chain in {label}; {provenance}"}})
+        }
+        if "exhaustFrames" in row:
+            play["spellExhausts"] = spell_exhaustion_group(graph, frames, seats, lanes, actor, target, payment,
+                                                           row["exhaustFrames"], catalog, label)
+        answers.append({"inferredCardPlay": {"play": play, "evidence": f"Spell placed on the Chain in {label}; {provenance}"}})
         facts.append({"chainOrder": {"items": [{"spell": {"controller": seat, "card": {"code": code}}}]}})
         item = {"paymentFrame": payment, "declarationFrame": declaration, "source": label, "answers": answers, "facts": facts}
         if focus_fact:
             item["beforeFacts"] = [focus_fact]
+        if post_trigger:
+            item["postTriggerFacts"] = post_trigger
         report.append(item)
     return report
 
@@ -1498,7 +1614,7 @@ def main() -> None:
     options.add_argument("--paid-unit-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract Rune payments and a Unit placed at Base or a Battlefield")
     options.add_argument("--paid-spell-answers", type=Path, metavar="ALIGNMENT.json",
-                         help="extract Rune payments and a Spell declared from hand onto an empty Chain")
+                         help="extract a funded Spell from hand, including observed Gold and Exhaust discounts")
     options.add_argument("--hide-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a paid Hide and an optional immediate correction of the hidden card")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")

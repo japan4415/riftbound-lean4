@@ -53,6 +53,34 @@ open Riftbound RiftboundDriver
     ((encode { explicitCode with deflectPayment? := some [.domain .order] }).resolveAt s 1).isOk == false &&
     json.contains "\"deflectPayment\":[\"flexible\"]" : Option Bool).getD false
 
+-- Portable spell declarations keep the chosen Legend and payment Units even when reordered.
+#guard (do
+  let s ← lab
+  let p := s.me
+  let (s, spell) ← put s p "RAD-134" .hand
+  let (s, legend) ← put s p "RAD-151" .legendZone
+  let (s, a) ← put s p "OGN-013" .base
+  let (s, b) ← put s p "RAD-011" .base
+  let (s, c) ← put s p "VEN-058" .base
+  let s := (s.noRunes p).setPool p { energy := 5, any := 1 }
+  let action ← (legalActions s).find? fun action => match action.kind with
+    | .playCard card payment [] _ _ pick => card == spell && payment == ⟨5, [.order]⟩ &&
+        (pick.spellExhausts.any fun (source, units) => source == legend && [a, b, c].all units.contains)
+    | _ => false
+  let recorded ← ReplayCardPlay.fromAction? s action
+  let some [group] := recorded.spellExhausts? | none
+  let [first, _, last] := group.units | none
+  let encode (play : ReplayCardPlay) : ReplayAnswer := .observedCardPlay play
+  let decoded ← (Lean.fromJson? (Lean.toJson (encode recorded)) : Except String ReplayAnswer).toOption
+  let reversed := { recorded with spellExhausts? := some [{ group with units := group.units.reverse }] }
+  let repeated := { recorded with spellExhausts? := some [{ group with units := [first, first, last] }] }
+  let tired := { recorded with spellExhausts? := some [{ group with source := { group.source with exhausted? := some true } }] }
+  return group.source.exhausted? == some false && (decoded.resolveAt s 1).toOption == some (action, true) &&
+    ((encode reversed).resolveAt s 1).toOption == some (action, true) &&
+    ((encode repeated).resolveAt s 1).isOk == false &&
+    ((encode tired).resolveAt s 1).isOk == false &&
+    ((encode { recorded with spellExhausts? := some [] }).resolveAt s 1).isOk == false : Option Bool).getD false
+
 -- Older raw activations decode without Deflect allocation. Their JSON stays unchanged.
 #guard (do
   let raw := "{\"actor\":{\"player\":{\"p\":{\"n\":1}}},\"kind\":{\"activate\":{\"costBanisher\":null,\"costObject\":null,\"discards\":[],\"idx\":1,\"pay\":{\"energy\":4,\"power\":[]},\"source\":{\"n\":57},\"targetPlayer\":null,\"targets\":[]}}}"
