@@ -624,6 +624,128 @@ def extract_mulligan_answers(raw: object, anchors: object) -> dict:
     return {"openingFrame": opening, "playFrame": play, "players": sorted(rows, key=lambda row: row["submitFrame"])}
 
 
+def paid_unit_by_runes(graph: ReplayGraph, boards: list[dict], target: int, payment: int, placement: int,
+                       catalog: ObservationCardCatalog) -> dict:
+    label = f"RiftAtlas frames {payment} and {placement}"
+
+    def read(board: dict, name: str) -> dict[str, dict]:
+        entries = zone_entries(graph, board.get(name))
+        if board.get(name) is not None and entries is None:
+            raise ValueError(f"{label}: {name} has an invalid zone representation")
+        cards = [graph.object(entry) for entry in entries or []]
+        if any(not card or not isinstance(card.get("id"), str) or not card["id"] for card in cards):
+            raise ValueError(f"{label}: {name} does not identify its occupants")
+        rows = {card["id"]: card for card in cards}
+        if len(rows) != len(cards):
+            raise ValueError(f"{label}: {name} repeats an object identity")
+        return rows
+
+    before, paid, placed = boards
+    if any(not natural(board.get(key)) or board[key] != 0
+           for key in ("floatingEnergy", "floatingPower") for board in boards):
+        raise ValueError(f"{label}: a floating resource pool makes the payment ambiguous")
+    for name in ("legend", "deck", "runeDeck", "trash", "banished", "battlefieldA", "battlefieldB", "battlefieldC"):
+        prior, funded, later = (read(board, name) for board in boards)
+        if prior != funded or funded != later or (name in ("deck", "runeDeck") and
+                                                   not (list(prior) == list(funded) == list(later))):
+            raise ValueError(f"{label}: another zone changes during the payment or placement")
+
+    old_runes, paid_runes, placed_runes = [read(board, "runeArea") for board in boards]
+    if old_runes.keys() != paid_runes.keys() or paid_runes != placed_runes:
+        raise ValueError(f"{label}: the payment is not limited to exhausting Runes")
+    exhausted, rune_states = [], []
+    for identity, rune in old_runes.items():
+        current = paid_runes[identity]
+        code = catalog.identify(rune)
+        was_exhausted, now_exhausted = rune.get("exhausted"), current.get("exhausted")
+        if (code not in catalog.runes or rune.get("hidden", False) or type(was_exhausted) is not bool
+                or type(now_exhausted) is not bool or (was_exhausted and not now_exhausted)
+                or current != {**rune, "exhausted": now_exhausted}):
+            raise ValueError(f"{label}: a Rune face or exhaustion state is inconsistent")
+        if now_exhausted and not was_exhausted:
+            exhausted.append(code)
+        rune_states.append({"card": {"code": code}, "exhausted": now_exhausted})
+    if not exhausted:
+        raise ValueError(f"{label}: no newly exhausted Runes were recorded")
+
+    base, after = read(paid, "base"), read(placed, "base")
+    additions = after.keys() - base.keys()
+    if read(before, "base") != base or len(additions) != 1 or any(after.get(identity) != value for identity, value in base.items()):
+        raise ValueError(f"{label}: the existing Base occupants must stay unchanged while one Unit arrives")
+    [arrived] = additions
+    destinations = []
+    for source, kind in (("hand", "hand"), ("champion", "championZone")):
+        available, later = read(paid, source), read(placed, source)
+        if read(before, source) != available or {k: v for k, v in available.items() if k != arrived} != later:
+            raise ValueError(f"{label}: the placement is not a single move from hand or Champion Zone")
+        if arrived in available:
+            destinations.append((kind, available[arrived]))
+    if len(destinations) != 1:
+        raise ValueError(f"{label}: the Unit is not identified in one source zone")
+    (kind, origin), = destinations
+    unit = after[arrived]
+    code = catalog.identify(unit)
+    if (code is None or catalog.identify(origin) != code or unit.get("type") != "unit"
+            or origin.get("hidden", False) or unit.get("hidden", False)):
+        raise ValueError(f"{label}: the originating and placed Unit faces must match")
+
+    seat = {"n": target}
+    base_zone = {"player": {"p": seat, "k": "base"}}
+    zone = {"player": {"p": seat, "k": kind}}
+    evidence = f"payment and Unit placement inferred from {label}"
+    answers = [{"inferredCardPick": {"choice": {"seat": seat, "kind": "runeExhaust", "card": {"code": rune}},
+                                     "evidence": evidence}} for rune in exhausted]
+    answers.append({"inferredCardPlay": {"play": {
+        "seat": seat, "source": {"card": {"code": code}, "location": {"zone": {"zone": zone}}},
+        "targets": [], "payment": {"energy": len(exhausted), "power": []}, "choice": "plain",
+    }, "evidence": evidence}})
+    return {"paymentFrame": payment, "placementFrame": placement, "answers": answers, "source": label, "facts": [
+        {"runeStates": {"seat": seat, "runes": rune_states}},
+        {"zoneContains": {"zone": base_zone, "cards": [{"code": code}]}},
+    ]}
+
+
+def extract_paid_units(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    plays = anchors.get("plays")
+    if not isinstance(plays, list) or not plays:
+        raise ValueError("the alignment needs at least one paid Unit placement")
+    catalog = observation_card_catalog()
+    used, report = set(), []
+    for row in plays:
+        if not isinstance(row, dict):
+            raise ValueError("paid Unit alignments must be JSON objects")
+        payment, placement = row.get("paymentFrame"), row.get("placementFrame")
+        if not natural(payment) or not natural(placement) or not 0 < payment < placement < len(frames) or placement != payment + 1:
+            raise ValueError("the alignment needs adjacent paymentFrame and placementFrame values and a preceding state")
+        if payment in used:
+            raise ValueError("a payment frame was aligned more than once")
+        used.add(payment)
+        pay_frame, move_frame = (graph.object(frames[index]) or {} for index in (payment, placement))
+        actor = pay_frame.get("actorPlayerId")
+        if (pay_frame.get("actionType") != "payment_batch" or move_frame.get("actionType") != "move_card"
+                or not isinstance(actor, str) or move_frame.get("actorPlayerId") != actor):
+            raise ValueError("the selected frames must record one actor's payment and placement")
+        states = [frame_state(graph, frames, index) for index in (payment - 1, payment, placement)]
+        turn = states[0].get("turnNumber")
+        if not natural(turn) or any((s.get("phase"), s.get("activeTurnStep"), s.get("activeTurnPlayerId"), s.get("turnNumber"))
+                                    != ("in_game", "main", actor, turn) for s in states):
+            raise ValueError("the payment and placement must belong to the same player's Main phase")
+        players = [seat_players(graph, state) for state in states]
+        targets = [mapped_player_ids(states_players, seats).get(actor) for states_players in players]
+        target = targets[0]
+        if target is None or any(mapped != target for mapped in targets):
+            raise ValueError("the actor must map to the same seat across the placement")
+        source = next(seat for seat in seats if seats[seat] == target)
+        boards = [graph.object(known[source].get("board")) or {} for known in players]
+        report.append(paid_unit_by_runes(graph, boards, target, payment, placement, catalog))
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="local History & Replays JSON file")
@@ -634,6 +756,8 @@ def main() -> None:
                          help="extract gap evidence from paired snapshots of a shuffled deck")
     options.add_argument("--mulligan-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract mulligan answers from a confirmed opening and first turn")
+    options.add_argument("--paid-unit-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract answers for a Unit placed at Base after paying by Rune exhaustion")
     args = parser.parse_args()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
@@ -646,6 +770,9 @@ def main() -> None:
         elif args.mulligan_answers is not None:
             anchors = json.loads(args.mulligan_answers.read_text(encoding="utf-8"))
             report = extract_mulligan_answers(raw, anchors)
+        elif args.paid_unit_answers is not None:
+            anchors = json.loads(args.paid_unit_answers.read_text(encoding="utf-8"))
+            report = extract_paid_units(raw, anchors)
         else:
             report = audit(raw)
     except (OSError, ValueError, RecursionError) as error:

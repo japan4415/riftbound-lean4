@@ -1,6 +1,7 @@
 import unittest
+from copy import deepcopy
 
-from audit_atlas_replay import audit, extract_mulligan_answers, extract_observations, extract_shuffle_candidates
+from audit_atlas_replay import audit, extract_mulligan_answers, extract_observations, extract_paid_units, extract_shuffle_candidates
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
@@ -403,6 +404,47 @@ class AtlasReplayAuditTest(unittest.TestCase):
         final_deck[0] = {**final_deck[0], "cardCode": "OGN-089"}
         with self.assertRaisesRegex(ValueError, "final hand or deck"):
             export()
+
+    def test_unit_placement_keeps_payment_and_source_zone(self):
+        unit = {"id": "unit", "cardCode": "OGN-013", "type": "unit", "exhausted": False}
+        runes = [{"id": identity, "cardCode": "OGN-089", "exhausted": False} for identity in ("one", "two")]
+        anchors = {"seats": [{"source": 0, "target": 1}], "plays": [{"paymentFrame": 1, "placementFrame": 2}]}
+        for raw_zone, lean_zone in (("hand", "hand"), ("champion", "championZone")):
+            with self.subTest(source=raw_zone):
+                base = {raw_zone: [unit], "base": [], "runeArea": runes, "floatingEnergy": 0, "floatingPower": 0}
+                funded = {**base, "runeArea": [{**card, "exhausted": True} for card in runes]}
+                after = {**funded, raw_zone: [], "base": [{**unit, "exhausted": True}]}
+                frames = [{"actionType": action, "actorPlayerId": "source", "state": {
+                    "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "source", "turnNumber": 1,
+                    "players": [{"seat": 0, "id": "source", "board": board}],
+                }} for action, board in zip(("earlier", "payment_batch", "move_card"), (base, funded, after), strict=True)]
+                replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+                [result] = extract_paid_units(replay, anchors)
+                first, second, play = result["answers"]
+                self.assertEqual(first, second)
+                self.assertEqual(first["inferredCardPick"]["choice"], {
+                    "seat": {"n": 1}, "kind": "runeExhaust", "card": {"code": "OGN-089"},
+                })
+                declaration = play["inferredCardPlay"]["play"]
+                self.assertEqual(declaration["payment"], {"energy": 2, "power": []})
+                self.assertEqual(declaration["source"]["location"], {
+                    "zone": {"zone": {"player": {"p": {"n": 1}, "k": lean_zone}}},
+                })
+                self.assertEqual(len(result["facts"][0]["runeStates"]["runes"]), 2)
+                self.assertEqual(result["facts"][1]["zoneContains"]["cards"], [{"code": "OGN-013"}])
+
+                changed = deepcopy(replay)
+                changed["replay"]["frames"][1]["state"]["players"][0]["board"]["floatingPower"] = 1
+                with self.assertRaisesRegex(ValueError, "floating resource pool"):
+                    extract_paid_units(changed, anchors)
+                changed = deepcopy(replay)
+                changed["replay"]["frames"][2]["actorPlayerId"] = "another"
+                with self.assertRaisesRegex(ValueError, "one actor's payment and placement"):
+                    extract_paid_units(changed, anchors)
+                changed = deepcopy(replay)
+                changed["replay"]["frames"][2]["state"]["players"][0]["board"]["base"][0]["id"] = "not-the-source"
+                with self.assertRaisesRegex(ValueError, "single move from hand or Champion Zone"):
+                    extract_paid_units(changed, anchors)
 
 
 if __name__ == "__main__":

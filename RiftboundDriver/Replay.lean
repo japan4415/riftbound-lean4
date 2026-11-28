@@ -585,6 +585,14 @@ private def ReplayCardPlay.resolve (play : ReplayCardPlay) (s : GameState) :
         play.choice?.all (fun declared => some declared == ReplayPlayChoice.ofPick? s pick) &&
         play.playerTarget?.all (some · == pick.withoutDeflectPayment.playerTarget) &&
         play.deflectPayment?.all (some · == s.spellDeflectSources play.seat id targets payment pick)
+    | .activate id index payment targets discards targetPlayer banisher costObject =>
+      play.source.location? == some (.zone (.player play.seat .championZone)) && play.source.matches s id &&
+        (s.cardDef? id).any (fun card =>
+          (s.activationAt id index).any (fun (grant, ability) => grant.isNone && card.championPlay.contains ability)) &&
+        targets.isEmpty && play.targets.isEmpty && discards.isEmpty && targetPlayer.isNone &&
+        banisher.isNone && costObject.isNone && play.payment?.all (· == payment.base) &&
+        play.flowCost?.isNone && play.discard?.all (· == .none) && play.choice?.all (· == .plain) &&
+        play.playerTarget?.isNone && play.deflectPayment?.isNone
     | _ => false
   let some action := matching.head?
     | throw s!"seat {play.seat.n} has no legal play of {play.source.card.code} with the recorded declaration"

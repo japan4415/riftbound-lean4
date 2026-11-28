@@ -200,6 +200,9 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 出力の `players[]` は元記録の提出順。各 `answers` はその席の返却、提出、山札の底への並べ替えを表す。操作列に入れるときは、Leanがマリガンを求める席の順に使う。返却を選んだ順番は推定として出力し、山札の底の順序は前後の札の識別子とドロー記録で照合する。`replacementDraws` と `turnStartDraws` は別々に出力する。`handAfterMulligan` と `deckAfterMulligan` はターン開始ドロー前の照合に使える。
 
+MainでRuneを消耗してからUnitをBaseに置いた記録には、`--paid-unit-answers ALIGNMENT.json` を使える。`seats` と、`{"paymentFrame": 7, "placementFrame": 8}` のような行を入れた `plays` を指定する。出力は、消耗したRuneと、手札かChampion Zoneから移ったUnitの `answers` を、推定として記録する。出力の `facts` は、プレイの解決まで進んだ手番号を指定して観測に追加できる。Chainがある場合のPassなどは、記録を見て別に入力する。
+
+
 
 ```sh
 .lake/build/bin/riftbound-replay inspect INPUT.json 2 next.json
