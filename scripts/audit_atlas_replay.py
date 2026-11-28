@@ -1654,12 +1654,19 @@ def showdown_before_payment(graph: ReplayGraph, frames: list, states: list[dict]
     if any(prior.get(key) != states[0].get(key) for key in ("phase", "turnNumber", "activeTurnPlayerId", "activeTurnStep")):
         raise ValueError(f"{label}: the Focus pass must be part of the same Main phase")
     log = actor_log_entry(graph, passer, prior, states[0], label, "battle")
-    selected = [selected_field(graph, players, seats, source, catalog, label) for source in lanes.values()]
-    fields = [field for field, name in selected if log.endswith(f" passed focus at {name}.")]
-    if len(fields) != 1:
-        raise ValueError(f"{label}: the Focus pass must name one mapped Battlefield")
-    [field] = fields
+    field = battlefield_from_log(graph, players, seats, lanes, catalog, log, "passed focus at", label)
     return showdown_focus_fact(target, field)
+
+
+def battlefield_from_log(graph: ReplayGraph, players: dict, seats: dict[int, int], lanes: dict[str, int],
+                         catalog: ObservationCardCatalog, log: str, operation: str, label: str) -> dict:
+    selected = [selected_field(graph, players, seats, source, catalog, label) for source in lanes.values()]
+    fields = [field for field, name in selected if log.endswith(f" {operation} {name}.")]
+    if len(fields) != 1:
+        detail = "Focus pass" if operation == "passed focus at" else "response pass"
+        raise ValueError(f"{label}: the {detail} must name one mapped Battlefield")
+    [field] = fields
+    return field
 
 
 def showdown_focus_fact(target: int, field: dict) -> dict:
@@ -1885,20 +1892,29 @@ def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict
 
 
 def observed_spell_chain(graph: ReplayGraph, entries: list[dict], state: dict, seats: dict[int, int],
-                         catalog: ObservationCardCatalog, label: str) -> list[dict]:
+                         catalog: ObservationCardCatalog, label: str, *, battlefield_spells: bool = False,
+                         permanent_abilities: tuple[int, ...] = ()) -> list[dict]:
     players = mapped_player_ids(seat_players(graph, state), seats)
+    allowed = (("hand", "spell"), ("legend", "legend"))
+    if battlefield_spells:
+        allowed += tuple((zone, "spell") for zone in ATLAS_BATTLEFIELD_ZONES)
     seen, items = set(), []
-    for entry in entries:
+    for position, entry in enumerate(entries):
         card = graph.object(entry.get("card")) or {}
         actor = entry.get("byPlayerId")
         identity = entry.get("sourceCardId")
         code = catalog.identify(card)
+        origin = entry.get("fromZone")
+        permanent = position in permanent_abilities
+        known = (card.get("type") in ("gear", "unit") and origin in ("base", *ATLAS_BATTLEFIELD_ZONES)
+                 if permanent else (origin, card.get("type")) in allowed)
         if (not isinstance(actor, str) or actor not in players or not isinstance(identity, str) or not identity
-                or identity in seen or code is None or card.get("hidden", False)
-                or (entry.get("fromZone"), card.get("type")) not in (("hand", "spell"), ("legend", "legend"))):
-            raise ValueError(f"{label}: the earlier Chain items must identify visible Spells from hand or Legend abilities")
+                or identity in seen or code is None or card.get("hidden", False) or not known):
+            origins = "hand or a Battlefield" if battlefield_spells else "hand"
+            raise ValueError(f"{label}: the Chain items must identify visible Spells from {origins} or Legend abilities"
+                             " unless their Unit or Gear abilities are explicitly identified")
         seen.add(identity)
-        kind, key = ("ability", "source") if card["type"] == "legend" else ("spell", "card")
+        kind, key = ("ability", "source") if permanent or card["type"] == "legend" else ("spell", "card")
         items.append({kind: {"controller": {"n": players[actor]}, key: {"code": code}}})
     return items
 
@@ -2250,10 +2266,93 @@ def extract_end_turns(raw: object, anchors: object) -> list[dict]:
         check_chain_before_board_action(graph, frames, position - 1, [before], actor, catalog, label)
         if graph.array(after.get("chainEntries")) != []:
             raise ValueError(f"{label}: the next turn must have an empty source Chain")
-        answer = {"inferred": {"action": {"actor": {"player": {"p": {"n": target}}}, "kind": "pass"},
-                               "evidence": label}}
+        answer = inferred_pass(target, label)
         facts = [{"turn": {"number": old_turn + 1}}, {"active": {"seat": {"n": 1 - target}}}]
         report.append({"frames": [position], "source": label, "answers": [answer], "facts": facts})
+    return report
+
+
+def inferred_pass(seat: int, evidence: str) -> dict:
+    return {"inferred": {"action": {"actor": {"player": {"p": {"n": seat}}}, "kind": "pass"},
+                         "evidence": evidence}}
+
+
+def chain_resolution(graph: ReplayGraph, keys: TimelineKeys, before: dict, after: dict, actor: str,
+                     seats: dict[int, int], request: dict, catalog: ObservationCardCatalog, label: str) -> dict:
+    priority, passes = request.get("prioritySeat"), request.get("passes")
+    if not natural(priority) or priority not in seats.values() or not natural(passes) or passes not in (0, 1):
+        raise ValueError(f"{label}: Chain resolution needs prioritySeat and zero or one prior passes")
+    old, new = (graph.array(state.get("chainEntries")) for state in (before, after))
+    if not old or new is None or keys.key(old[1:]) != keys.key(new):
+        raise ValueError(f"{label}: the source must remove only the top Chain item")
+    entries = [graph.object(entry) or {} for entry in old]
+    card = graph.object(entries[0].get("card")) or {}
+    name = card.get("name")
+    log = actor_log_entry(graph, actor, before, after, label, "spell")
+    if not isinstance(name, str) or log != f"Chain resolved: {name}.":
+        raise ValueError(f"{label}: the resolution log must identify the removed Chain item")
+    abilities = request.get("abilityEntries", [])
+    if (not isinstance(abilities, list) or any(not natural(position) or position >= len(entries) for position in abilities)
+            or len(set(abilities)) != len(abilities)):
+        raise ValueError(f"{label}: abilityEntries must identify distinct zero-based Unit or Gear positions on the Chain")
+    chain = observed_spell_chain(graph, entries, before, seats, catalog, label, battlefield_spells=True,
+                                 permanent_abilities=tuple(abilities))
+    evidence = f"{label}; starting Chain priority supplied by the transcription"
+    return {
+        "beforeFacts": [{"priority": {"window": {"chain": {"seat": {"n": priority}, "passes": passes}}}},
+                        {"chainOrder": {"items": chain}}],
+        "answers": [inferred_pass(seat, evidence) for seat in ([priority, 1 - priority] if passes == 0 else [priority])],
+        "facts": [{"chainOrder": {"items": chain[1:]}}],
+    }
+
+
+def extract_priority_transitions(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    if sorted(seats.values()) != [0, 1]:
+        raise ValueError("priority transitions need both Duel seats")
+    lanes = source_battlefield_zones(anchors, seats)
+    requests = anchors.get("transitions")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one priority transition")
+    catalog, keys = observation_card_catalog(), TimelineKeys(graph)
+    report, used = [], set()
+    for request in requests:
+        position = request.get("frame") if isinstance(request, dict) else None
+        if not natural(position) or not 0 < position < len(frames) or position in used:
+            raise ValueError("a priority transition needs a distinct frame with a preceding state")
+        used.add(position)
+        frame = graph.object(frames[position]) or {}
+        action, actor = frame.get("actionType"), frame.get("actorPlayerId")
+        label = f"RiftAtlas priority transition at frame {position}"
+        before, after = (frame_state(graph, frames, pos) for pos in (position - 1, position))
+        players = seat_players(graph, before)
+        mapped = mapped_player_ids(players, seats)
+        turn, active = before.get("turnNumber"), before.get("activeTurnPlayerId")
+        if (not isinstance(actor, str) or actor not in mapped or not isinstance(active, str) or active not in mapped
+                or len(mapped) != 2 or mapped != mapped_player_ids(seat_players(graph, after), seats) or not natural(turn)
+                or any((state.get("phase"), state.get("activeTurnStep"), state.get("activeTurnPlayerId"), state.get("turnNumber"))
+                       != ("in_game", "main", active, turn) for state in (before, after))):
+            raise ValueError(f"{label}: priority must change within the same Duel Main phase")
+        if action == "chain_resolve":
+            result = chain_resolution(graph, keys, before, after, actor, seats, request, catalog, label)
+        else:
+            if action not in ("battlefield_conquer_pass_focus", "battlefield_conquer_pass_response"):
+                raise ValueError(f"{label}: expected a recorded Showdown pass or Chain resolution")
+            if keys.snapshot(before)[0] != keys.snapshot(after)[0]:
+                raise ValueError(f"{label}: a recorded Showdown pass must preserve the source game state")
+            operation = "passed focus at" if action.endswith("_focus") else "ended showdown responses at"
+            log = actor_log_entry(graph, actor, before, after, label, "battle")
+            field = battlefield_from_log(graph, players, seats, lanes, catalog, log, operation, label)
+            result = {
+                "beforeFacts": [showdown_focus_fact(mapped[actor], field)],
+                "answers": [inferred_pass(mapped[actor], label)],
+                "facts": [{"turn": {"number": turn}}, {"active": {"seat": {"n": mapped[active]}}}],
+            }
+        report.append({"frames": [position], "source": label, **result})
     return report
 
 
@@ -2272,6 +2371,7 @@ def compose_segment(raw: object, anchors: dict, segment: dict) -> tuple[int | No
         "unit": ("plays", extract_paid_units), "spell": ("plays", extract_paid_spells),
         "move": ("moves", extract_standard_moves), "hide": ("plays", extract_hides),
         "equip": ("plays", extract_equips), "endTurn": ("turns", extract_end_turns),
+        "priority": ("transitions", extract_priority_transitions),
     }
     if not isinstance(kind, str) or kind not in extractors or not isinstance(alignment := segment.get("alignment"), dict):
         raise ValueError("each source segment needs a supported kind and its alignment or frame range")
@@ -2408,6 +2508,8 @@ def main() -> None:
                          help="extract a recorded Rune-powered Equip and its attachment")
     options.add_argument("--end-turn-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract a recorded End Turn and the next active seat")
+    options.add_argument("--priority-answers", type=Path, metavar="ALIGNMENT.json",
+                         help="extract recorded Showdown passes and visible Chain resolutions")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
@@ -2450,6 +2552,9 @@ def main() -> None:
         elif args.end_turn_answers is not None:
             anchors = json.loads(args.end_turn_answers.read_text(encoding="utf-8"))
             report = extract_end_turns(raw, anchors)
+        elif args.priority_answers is not None:
+            anchors = json.loads(args.priority_answers.read_text(encoding="utf-8"))
+            report = extract_priority_transitions(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)

@@ -4,7 +4,8 @@ from copy import deepcopy
 from audit_atlas_replay import (
     ReplayGraph, apply_manual_restorations, audit, audit_timeline, compose_observed_game,
     extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
-    extract_observed_opening, extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
+    extract_observed_opening, extract_paid_spells, extract_paid_units, extract_priority_transitions,
+    extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
 
@@ -641,6 +642,69 @@ class AtlasReplayAuditTest(unittest.TestCase):
         last["log"].pop()
         with self.assertRaisesRegex(ValueError, "expected one new turn log entry"):
             extract_end_turns(raw, anchors)
+
+    def test_showdown_pass_binds_passer_and_battlefield_before_the_answer(self):
+        seats = [{"source": n, "target": n} for n in (0, 1)]
+        players = [{"id": "p0", "seat": 0, "selectedBattlefield": "Packed Amphitheater"},
+                   {"id": "p1", "seat": 1, "selectedBattlefield": "Veiled Temple"}]
+        before = {"players": players, "phase": "in_game", "activeTurnPlayerId": "p0", "activeTurnStep": "main",
+                  "turnNumber": 4, "chainEntries": [{"id": "display"}], "log": []}
+        log = {"id": "focus", "authorPlayerId": "p1", "actionKind": "battle", "text": "Second passed focus at Veiled Temple."}
+        after = {**before, "log": [log], "updatedAt": 99}
+        frame = {"actionType": "battlefield_conquer_pass_focus", "actorPlayerId": "p1", "state": after}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [{"state": before}, frame]}}
+        anchors = {"seats": seats, "battlefields": {"battlefieldA": 0, "battlefieldB": 1}, "transitions": [{"frame": 1}]}
+        [result] = extract_priority_transitions(raw, anchors)
+        self.assertEqual(result["beforeFacts"], [{"priority": {"window": {"showdown": {
+            "seat": {"n": 1}, "owner": {"n": 1}, "field": {"code": "SFD-221"}, "passes": None,
+        }}}}])
+        self.assertEqual(result["answers"][0]["inferred"]["action"],
+                         {"actor": {"player": {"p": {"n": 1}}}, "kind": "pass"})
+        frame["actionType"] = "battlefield_conquer_pass_response"
+        log["text"] = "Second ended showdown responses at Veiled Temple."
+        self.assertEqual(extract_priority_transitions(raw, anchors), [result])
+        after["chainEntries"] = []
+        with self.assertRaisesRegex(ValueError, "must preserve the source game state"):
+            extract_priority_transitions(raw, anchors)
+
+    def test_chain_resolution_checks_the_top_and_keeps_remaining_items(self):
+        seats = [{"source": n, "target": n} for n in (0, 1)]
+        players = [{"id": f"p{seat}", "seat": seat} for seat in (0, 1)]
+        gust = {"id": "top", "sourceCardId": "cast", "fromZone": "battlefieldA", "byPlayerId": "p0",
+                "card": {"name": "Gust", "type": "spell", "cardCode": "OGN-169"}}
+        cull = {"id": "lower", "sourceCardId": "lower-cast", "fromZone": "hand", "byPlayerId": "p1",
+                "card": {"name": "Cull the Weak", "type": "spell", "cardCode": "OGN-209"}}
+        before = {"players": players, "phase": "in_game", "activeTurnPlayerId": "p0", "activeTurnStep": "main",
+                  "turnNumber": 4, "chainEntries": [gust, cull], "log": []}
+        after = {**before, "chainEntries": [cull],
+                 "log": [{"id": "resolve", "authorPlayerId": "p0", "actionKind": "spell", "text": "Chain resolved: Gust."}]}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [{"state": before},
+               {"actionType": "chain_resolve", "actorPlayerId": "p0", "state": after}]}}
+        transition = {"frame": 1, "prioritySeat": 1, "passes": 0}
+        anchors = {"seats": seats, "transitions": [transition]}
+        [result] = extract_priority_transitions(raw, anchors)
+        self.assertEqual(result["beforeFacts"][0], {"priority": {"window": {"chain": {"seat": {"n": 1}, "passes": 0}}}})
+        self.assertEqual([row["inferred"]["action"]["actor"]["player"]["p"]["n"] for row in result["answers"]], [1, 0])
+        self.assertEqual(result["facts"], [{"chainOrder": {"items": [
+            {"spell": {"controller": {"n": 1}, "card": {"code": "OGN-209"}}},
+        ]}}])
+        transition["passes"] = 1
+        self.assertEqual(len(extract_priority_transitions(raw, anchors)[0]["answers"]), 1)
+        after["chainEntries"] = [gust]
+        with self.assertRaisesRegex(ValueError, "remove only the top Chain item"):
+            extract_priority_transitions(raw, anchors)
+        after["chainEntries"] = [cull]
+        gust["fromZone"] = "base"
+        gust["card"] = {"name": "Boots of Swiftness", "type": "gear", "cardCode": "SFD-133"}
+        after["log"][0]["text"] = "Chain resolved: Boots of Swiftness."
+        with self.assertRaisesRegex(ValueError, "abilities are explicitly identified"):
+            extract_priority_transitions(raw, anchors)
+        transition["abilityEntries"] = [0]
+        root_item = extract_priority_transitions(raw, anchors)[0]["beforeFacts"][1]["chainOrder"]["items"][0]
+        self.assertEqual(root_item, {"ability": {"controller": {"n": 0}, "source": {"code": "SFD-133"}}})
+        transition["abilityEntries"] = [0, 0]
+        with self.assertRaisesRegex(ValueError, "distinct zero-based"):
+            extract_priority_transitions(raw, anchors)
 
     def test_standard_moves_keep_existing_group_members_separate_from_recruited_token(self):
         field = "Trifarian War Camp"

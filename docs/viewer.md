@@ -228,7 +228,7 @@ uv run --no-project python scripts/audit_atlas_replay.py CAPTURE.json --observed
 ]
 ```
 
-`unit`、`spell`、`move`、`hide`、`equip`、`endTurn` の `alignment` には、個別に取り込むときの `plays`、`moves`、`turns` の1行を指定する。`seats` と `battlefields` はアラインメント全体で共有する。抽出結果に続く手は `settle` に入れ、そこで抽出結果の `facts` を照合する。さらに誘発効果を解決する手は `triggerAnswers` に入れ、その後に `postTriggerFacts` を照合する。解決の記録まで含める場合は `lastFrame` で範囲を広げられる。個別に転記した手は `actions` の `answers` に入れる。`checks` の `after` は区間内で何手適用した後かを表す。`only` を省くと、そのフレームの対応済みの観測項目をすべて使う。
+`unit`、`spell`、`move`、`hide`、`equip`、`endTurn`、`priority` の `alignment` には、個別に取り込むときの `plays`、`moves`、`turns`、`transitions` の1行を指定する。`seats` と `battlefields` はアラインメント全体で共有する。抽出結果に続く手は `settle` に入れ、そこで抽出結果の `facts` を照合する。さらに誘発効果を解決する手は `triggerAnswers` に入れ、その後に `postTriggerFacts` を照合する。解決の記録まで含める場合は `lastFrame` で範囲を広げられる。個別に転記した手は `actions` の `answers` に入れる。`checks` の `after` は区間内で何手適用した後かを表す。`only` を省くと、そのフレームの対応済みの観測項目をすべて使う。
 
 出力の `sourceSegments` はフレーム範囲と照合前後の手番号を対応付ける。区間が重なる場合はエラーになる。マリガン後の範囲で未指定のフレームがあれば `unknown` を出力し、通常の照合は最初の欠落で止まる。候補が分かる欠落は `gap` の `candidates` に記入できる。`jq '.gapCandidates' GAME.json > GAPS.json` で候補表を取り出し、`inspect-observed GAME.json 1 RESULT.json --compare-gaps GAPS.json` に渡すと、候補ごとに後続の手と観測を照合する。
 
@@ -243,6 +243,10 @@ Unitと一緒に装備が移動した場合は、装備の識別子と装備先�
 RuneのRecycleでPowerを支払うEquipには、`--equip-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame` と、その直後の `equipFrame`、Rune Deckの向き `top`、Leanでの能力番号 `ability` を指定する。枚数とドメインをログおよびRune Deckの変化に照らし、Gearと装備先は前後の盤面と装備ログで確認する。BattlefieldにあるGearや装備先には `battlefields` の対応付けを使う。出力の `answers` はRuneのRecycleとEquipの起動を表し、`facts` は解決後のRuneと装備の照合に使える。
 
 DuelのEnd Turnには、`--end-turn-answers ALIGNMENT.json` を使える。`seats` に両席を、`turns` に `{"frame": 11}` のような行を指定する。フレームに次の席の開始時得点も含まれるときは、得点ログと前後のスコアを照合し、手番を終えた席を特定する。出力の `facts` は次のターン番号と手番の席を照合する。
+
+DuelのShowdownでFocusを渡した記録やChainの解決には、`--priority-answers ALIGNMENT.json` を使える。Showdownの `transitions` には `{"frame": 23}` のような行を指定し、`battlefields` でログに出るBattlefieldを元の所有席に対応付ける。Focusを渡した席とBattlefieldは、パスの直前に `beforeFacts` で照合する。
+
+Chainの解決では、`{"frame": 41, "prioritySeat": 0, "passes": 1}` のように、開始時のLean側の席と、それまでに連続したパスの回数を指定する。対応するのは、表向きのSpellやLegendの能力が載り、先頭の項目だけが解決されたと分かる記録。UnitやGearの能力だと分かる項目は、Chainの先頭を0として `abilityEntries` に位置を指定できる。取り込んだパスの前後でChainの順序を照合する。ログに出る承認や表示の更新も、実際のパスと対応付けられる場合に再生入力へ含める。
 
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 
