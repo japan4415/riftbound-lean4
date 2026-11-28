@@ -360,6 +360,14 @@ Counter は Chain を離れる際の置換を適用し、残りの命令へ進�
 
 Abandon の Chain 解決で、相手の Spell を手札へ戻してから、コントローラーだけに山札の一番上を見せて Predict の入力で待つことを照合した。[UnleashedA.lean](../RiftboundTest/UnleashedA.lean)
 
+### 3bb. Burn と Burn Out 後の再開
+
+Burn は選ばれた席を順に処理する。山札が足りない場合は残り枚数を Run に保存し、Trash の並び順を入力する地点で待つ。その後に Burn Out の得点先を選ぶと、残りの Burn と元の命令列に戻る。Burn した Unit に連動する誘発も、再開後に維持する。[BurnWork.lean](../Riftbound/Invariant/BurnWork.lean) [BurnOutWork.lean](../Riftbound/Invariant/BurnOutWork.lean)
+
+二席への Burn で二席目だけが山札を使い切るケースと、再開後に Unit を Burn して誘発するケースを照合した。[VendettaA.lean](../RiftboundTest/VendettaA.lean)
+
+場の Rune をまとめて Recycle するときは、所有者ごとの順番指定に進む。Coalesced Energy の Chain 解決で、選んだ順番で Rune が戻り、続けて4枚が消耗状態で Channel されることを照合した。[RecyclePaymentWork.lean](../Riftbound/Invariant/RecyclePaymentWork.lean) [RadianceY.lean](../RiftboundTest/RadianceY.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

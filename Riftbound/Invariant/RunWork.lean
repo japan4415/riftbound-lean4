@@ -1,6 +1,7 @@
 module
 
 public import Riftbound.Invariant.KillWork
+public import Riftbound.Invariant.BurnWork
 public import Riftbound.Invariant.EffectMovementWork
 public import Riftbound.Invariant.RecyclePaymentWork
 public import Riftbound.Invariant.DisclosureWork
@@ -86,6 +87,7 @@ mutual
 /-- Check the effect constructors for which the observed dispatcher has a termination proof. -/
 def Effect.observedWorkSupported : Effect → Bool
   | .nop | .retainTargetSet _ | .prim (.gainXP ..) | .prim (.draw ..) | .prim (.discard ..)
+  | .prim (.burn ..) | .prim (.burnWithUnitTrigger ..)
   | .prim (.score ..) | .prim (.win _)
   | .prim (.ready _) | .prim (.exhaust _) | .prim (.buff _) | .prim (.stun _)
   | .prim (.counter _) | .prim (.counterToHand _) | .prim (.setBaseMight ..)
@@ -97,7 +99,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.playReadyUnitTokenAt ..)
   | .prim (.turnEffect _) | .prim (.hideAt ..) | .prim (.empower _) | .prim (.disempower _) | .prim (.spendBuff _)
   | .prim (.allowFacedownInspection _)
-  | .prim (.recycle _) | .recycleLooked | .prim (.channel ..) | .may _ | .chooseObject ..
+  | .prim (.recycle _) | .recycleLooked | .recycleRunes | .prim (.channel ..) | .may _ | .chooseObject ..
   | .prim (.lookTop _) | .prim (.recycleTop _) | .prim (.predict _)
   | .prim (.drawLooked _) | .prim (.reveal _) | .prim (.revealNow _)
   | .prim (.revealTop _) | .prim (.revealTopNow _)
@@ -160,6 +162,8 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case predict amount => exact Effect.ObservedFinite.predict amount
     case gainXP who amount => exact (Effect.SingleRun.gainXP who amount).observed
     case score who amount => exact (Effect.SingleRun.score who amount).observed
+    case burn who amount => exact Effect.ObservedFinite.burn who amount
+    case burnWithUnitTrigger amount index => exact Effect.ObservedFinite.burnWithUnitTrigger amount index
     case win who => exact (Effect.SingleRun.win who).observed
     case ready selector => exact Effect.ObservedFinite.ready selector
     case exhaust selector => exact Effect.ObservedFinite.exhaust selector
@@ -263,6 +267,7 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
   case recordDeathReselection group earlier unit choice => exact .recordDeathReselection group earlier unit choice
   case recordNestedDeathDecision root used unit choice scope =>
     exact .recordNestedDeathDecision root used unit choice scope
+  case recycleRunes => exact .recycleRunes
   case orderRuneRecycle remaining chosen => exact .orderRuneRecycle remaining chosen
   case recordRuneRecycle remaining chosen rune => exact .recordRuneRecycle remaining chosen rune
   case finishTrashRecycle picked => exact .finishTrashRecycle picked

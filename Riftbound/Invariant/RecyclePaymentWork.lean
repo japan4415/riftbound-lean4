@@ -53,6 +53,20 @@ theorem Effect.ObservedFinite.orderRuneRecycle (groups : List (PlayerId × List 
         intro s p src env more rest keeps wf reads pending _ _
         exact advance_run_decision wf reads pending rfl
 
+/-- Recycling controlled Runes groups them by owner before starting the ordering work. -/
+theorem Effect.ObservedFinite.recycleRunes : Effect.recycleRunes.ObservedFinite := by
+  intro s p src env more rest keeps wf reads pending base inserted
+  let runes := s.inPlay.filter (fun id =>
+    (s.cardDef? id).any (·.hasType .rune) && (s.obj? id).any (·.controller == p))
+  let groups := s.players.map (fun owner =>
+    (owner, runes.filter (fun id => (s.obj? id).any (·.owner == owner))))
+  let body := EffectList.cons (.orderRuneRecycle groups []) .nil
+  apply advance_run_forks (frames := [.run p src (env.withMight s.mightTable) body])
+    wf reads pending rfl ?_ base inserted
+  intro f member
+  obtain rfl := List.mem_singleton.mp member
+  exact ⟨_, _, _, _, rfl, .cons (.orderRuneRecycle groups []) .nil⟩
+
 /-- Recording a Rune choice returns to the remaining groups. -/
 theorem Effect.ObservedFinite.recordRuneRecycle (remaining : List ObjId)
     (later : List (PlayerId × List ObjId)) (picked : List ObjId) :

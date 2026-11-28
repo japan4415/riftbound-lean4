@@ -4764,11 +4764,13 @@ meta def choosesRune (id : ObjId) (recycle : Bool) : Effect → Bool
   let empty := (applyEach (sendObj .banishment) s (s.zone deck)).1
   let (empty, refill) ← put empty p "OGN-001" .trash
   let awaiting ← fire empty [phase]
-  let order := refill :: (awaiting.zone trash).filter (· != refill)
-  let (shuffled, _) ← (step 100 awaiting ⟨.chance, .arrange order⟩).toOption
-  let (afterOut, events) ← (step 100 shuffled ⟨.player p, .burnOutTarget q⟩).toOption
+  let order : Action := ⟨.chance, .arrange (refill :: (awaiting.zone trash).filter (· != refill))⟩
+  let choose : Action := ⟨.player p, .burnOutTarget q⟩
+  let (shuffled, _) ← (step 100 awaiting order).toOption
+  let (afterOut, events) ← (step 100 shuffled choose).toOption
   let done := settleChain {} 12 afterOut
-  return (otherPhase.zone deck).head? == some top &&
+  return burnOutAnswerWorkSupported awaiting order && burnOutAnswerWorkSupported shuffled choose &&
+    (otherPhase.zone deck).head? == some top &&
     (unlinked.obj? top).isNone && unlinked.mightNow target == s.mightNow target &&
     normal.mightNow target == (s.mightNow target).map (· + 5) &&
     (gearBurned.obj? gear).isNone && gearBurned.countIn p .trash "VEN-087" == 1 &&
@@ -4776,6 +4778,33 @@ meta def choosesRune (id : ObjId) (recycle : Bool) : Effect → Bool
     unitGearBurned.mightNow target == (s.mightNow target).map (· + 2) &&
     events.any (fun e => match e with | .burnedUnitFor _ _ _ _ _ 5 => true | _ => false) &&
     done.mightNow target == (s.mightNow target).map (· + 5)
+
+-- A second seat can run out after the first completes its share of the same Burn.
+#guard vendettaCase fun s => do
+  let [first, second] := s.pickOrder | none
+  let firstDeck := Zone.player first .mainDeck
+  let secondDeck := Zone.player second .mainDeck
+  let firstTwo := (s.zone firstDeck).take 2
+  let last :: other := s.zone secondDeck | none
+  let s := (applyEach (sendObj .banishment) s other).1
+  let (s, source) ← put s first "OGN-088" .base
+  let burn := Effect.prim (.burn .eachPlayer (.const 2))
+  let gain := Effect.prim (.gainXP .you (.const 1))
+  let pending := [.run first source {} (EffectList.ofList [burn, gain]), .priority first]
+  let (awaiting, initial) ← (advance 100 { s with pending } []).toOption
+  let order : Action := ⟨.chance, .arrange (awaiting.zone (.player second .trash))⟩
+  let (shuffled, recycleEvents) ← (step 100 awaiting order).toOption
+  let choose : Action := ⟨.player second, .burnOutTarget first⟩
+  let (done, continued) ← (step 100 shuffled choose).toOption
+  let trashed := initial.filterMap (fun
+    | .moved old _ (.player seat .trash) => some (seat, old)
+    | _ => none)
+  return awaiting.pending.head? == some (.chanceBurnOut second) &&
+    trashed == firstTwo.map (first, ·) ++ [(second, last)] &&
+    burnOutAnswerWorkSupported awaiting order && burnOutAnswerWorkSupported shuffled choose &&
+    recycleEvents.contains (.burnedOut second) && continued.contains (.pointsGained first 1) &&
+    (done.zone secondDeck).isEmpty && done.xpOf first == s.xpOf first + 1 &&
+    done.xpOf second == s.xpOf second && done.pending == [.priority first]
 
 -- Pakaa's Standard Move reveals and draws a Unit, even if that card is also a Gear.
 #guard vendettaCase fun s => do
