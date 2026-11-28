@@ -929,6 +929,32 @@ def check_disclosure_observations(folder: Path, command: Callable[..., str], arc
     private["onlyFor"] = {"n": 1}
     inspect_game(folder, command, inputs, 1, error="card disclosures did not occur")
 
+    private["onlyFor"] = {"n": 0}
+    assert len(public_cards) == 1 and len(public_cards[0]["cards"]) == 1
+    private_entries = [{"disclosure": seen} for seen in looked_cards]
+    public_face = {"disclosure": public_cards[0]}
+    draw = {"publicEvent": {"event": {"drew": {"seat": {"n": 0}}}}}
+    reveal = {"publicEvent": {"event": {"revealedCardCode": {
+        "seat": {"n": 0}, "card": public_cards[0]["cards"][0]}}}}
+    timeline = {"afterCheckpoint": looked - 1, "entries": private_entries + [public_face, draw]}
+    game["observations"] = [{"checkpoint": revealed - 1, "through": revealed,
+                             "facts": [{"eventsAndDisclosuresInOrder": timeline}]}]
+    source.write_text(json.dumps(inputs), encoding="utf-8")
+    assert json.loads(command("record", source, output)) == summary
+    assert json.loads(command("verify", output)) == summary
+    assert json.loads(output.read_bytes())["games"][0]["checkpoints"] == archive["games"][0]["checkpoints"]
+    timeline["entries"] = private_entries + [reveal, draw]
+    assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
+
+    error = "public events and card disclosures did not occur in order"
+    for wrong in (private_entries + [draw, public_face], [public_face] + private_entries + [draw],
+                  private_entries + [reveal, public_face, draw]):
+        timeline["entries"] = wrong
+        inspect_game(folder, command, inputs, 1, error=error)
+    timeline["entries"] = private_entries + [public_face, draw]
+    private["onlyFor"] = {"n": 1}
+    inspect_game(folder, command, inputs, 1, error=error)
+
 
 def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: dict) -> None:
     for label, (archive, suffix, live_row) in fixtures.items():

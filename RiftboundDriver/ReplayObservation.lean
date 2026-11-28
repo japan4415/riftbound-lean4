@@ -216,6 +216,39 @@ structure ReplayObservedDisclosure where
   cards : List CardId
 deriving DecidableEq, Repr, ToJson, FromJson
 
+/-- An entry in an independently observed sequence of game events and card faces. -/
+inductive ReplayObservedEntry where
+  /-- An event visible to all seats. -/
+  | publicEvent (event : ReplayPublicEvent)
+  /-- Card faces and their recorded audience. -/
+  | disclosure (onlyFor : Option PlayerId) (cards : List CardId)
+deriving DecidableEq, Repr, ToJson, FromJson
+
+private def ReplayObservedEntry.isDisclosure : ReplayObservedEntry → Bool
+  | .disclosure .. => true
+  | .publicEvent _ => false
+
+/-- The public event and disclosure, if present, from a single underlying event. -/
+structure ReplayOccurrence where
+  /-- The public description of the event, if any. -/
+  publicEvent : Option ReplayPublicEvent
+  /-- The faces disclosed by the event, if any. -/
+  disclosure : Option CardDisclosure
+
+/-- Join observations by their position in an answer. Both descriptions of a public
+reveal occupy one occurrence, so one reveal cannot satisfy two entries in the sequence. -/
+def ReplayOccurrence.capture (s : GameState) (before : GameState) (events : List Event)
+    (disclosures : List CardDisclosure) : List ReplayOccurrence :=
+  let moves := events.filterMap (fun | .moved old new _ => some (old, new) | _ => none)
+  let (_, newest) := (events.zipIdx).foldl (fun (pending, newest) (event, index) =>
+    let (disclosure, remaining) := match pending with
+      | first :: rest => if first.eventIndex == index then (some first, rest) else (none, pending)
+      | [] => (none, [])
+    let publicEvent := ReplayPublicEvent.ofEngineEvent s (some before) moves event
+    (remaining, if publicEvent.isSome || disclosure.isSome then
+      ⟨publicEvent, disclosure⟩ :: newest else newest)) (disclosures, [])
+  newest.reverse
+
 /-- A fact observed at a game checkpoint, expressed without engine-generated object IDs. -/
 inductive ReplayObservationFact where
   /-- The turn number. -/
@@ -277,10 +310,13 @@ inductive ReplayObservationFact where
   | disclosuresInOrder (disclosures : List ReplayObservedDisclosure)
   /-- These public reveals and private looks occurred after the given checkpoint, up to this one. -/
   | disclosuresAcrossAnswers (afterCheckpoint : Nat) (disclosures : List ReplayObservedDisclosure)
+  /-- Public events and disclosures interleaved after the given checkpoint, up to this one. -/
+  | eventsAndDisclosuresInOrder (afterCheckpoint : Nat) (entries : List ReplayObservedEntry)
 deriving DecidableEq, Repr, ToJson, FromJson
 
 private def ReplayObservationFact.historyStart? : ReplayObservationFact → Option Nat
-  | .eventsAcrossAnswers after _ | .disclosuresAcrossAnswers after _ => some after
+  | .eventsAcrossAnswers after _ | .disclosuresAcrossAnswers after _ |
+    .eventsAndDisclosuresInOrder after _ => some after
   | _ => none
 
 /-- Read observations from an earlier checkpoint up to the one currently under review. -/
@@ -289,6 +325,8 @@ structure ReplayObservationHistory where
   publicEventsAfter : Nat → Option (List ReplayPublicEvent) := fun _ => none
   /-- Public reveals and private looks after the supplied checkpoint. -/
   disclosuresAfter : Nat → Option (List CardDisclosure) := fun _ => none
+  /-- Both kinds of observation, in one chronological list. -/
+  occurrencesAfter : Nat → Option (List ReplayOccurrence) := fun _ => none
 
 /-- Facts from a source such as a scoreboard, video frame or independent game log. -/
 structure ReplayObservation where
@@ -319,6 +357,7 @@ def ReplayObservation.wantsDisclosures (schedule : List ReplayObservation) (chec
     checkpoint <= observation.through?.getD observation.checkpoint && observation.facts.any fun
       | .disclosuresInOrder (_ :: _) => observation.checkpoint <= checkpoint
       | .disclosuresAcrossAnswers after (_ :: _) => after < checkpoint
+      | .eventsAndDisclosuresInOrder after entries => after < checkpoint && entries.any (·.isDisclosure)
       | _ => false
 
 /-- A pending private observation requests every answer in its span, including answers before
@@ -332,6 +371,20 @@ theorem ReplayObservation.wantsDisclosures_of_span {schedule : List ReplayObserv
   simp only [wantsDisclosures, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
   exact ⟨observation, scheduled, within, .disclosuresAcrossAnswers after (first :: rest), requests,
     decide_eq_true started⟩
+
+/-- A mixed sequence requesting a disclosure captures the required answer history. -/
+theorem ReplayObservation.wantsDisclosures_of_ordered {schedule : List ReplayObservation}
+    {observation : ReplayObservation} {after checkpoint : Nat} {entries : List ReplayObservedEntry}
+    {audience : Option PlayerId} {cards : List CardId} (scheduled : observation ∈ schedule)
+    (requests : .eventsAndDisclosuresInOrder after entries ∈ observation.facts)
+    (discloses : .disclosure audience cards ∈ entries) (started : after < checkpoint)
+    (within : checkpoint ≤ observation.through?.getD observation.checkpoint) :
+    ReplayObservation.wantsDisclosures schedule checkpoint = true := by
+  simp only [wantsDisclosures, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨observation, scheduled, within, .eventsAndDisclosuresInOrder after entries, requests, ?_⟩
+  change (decide (after < checkpoint) && entries.any (·.isDisclosure)) = true
+  rw [Bool.and_eq_true, List.any_eq_true]
+  exact ⟨decide_eq_true started, .disclosure audience cards, discloses, rfl⟩
 
 private def checkFactValue {α : Type} [DecidableEq α] [ToJson α]
     (label : String) (expected actual : α) : Except String Unit :=
@@ -448,11 +501,72 @@ private def observeChainItem (s : GameState) (id : ObjId) : Except String Replay
   | .card _ card | .token card => .spell object.controller card
   | .chainAbility card _ _ => .ability object.controller card
 
-private def observedInOrder {Expected Actual : Type} (expected : List Expected)
+/-- Match each expected entry to one later occurrence in the actual sequence. -/
+def observedInOrder {Expected Actual : Type} (expected : List Expected)
     (actual : List Actual) (covers : Actual → Expected → Bool) : Bool :=
   (actual.foldl (fun remaining item => match remaining with
     | next :: rest => if covers item next then rest else remaining
     | [] => []) expected).isEmpty
+
+/-- An independent witness that distinct occurrences cover the expected entries in order. -/
+inductive ReplayMatchesInOrder {Expected Actual : Type} (covers : Actual → Expected → Bool) :
+    List Expected → List Actual → Prop where
+  /-- No further entries are required. -/
+  | done (actual : List Actual) : ReplayMatchesInOrder covers [] actual
+  /-- Leave this occurrence out of the witness. -/
+  | skip {expected : List Expected} {actual : List Actual} (item : Actual) :
+      ReplayMatchesInOrder covers expected actual →
+      ReplayMatchesInOrder covers expected (item :: actual)
+  /-- Match the first expected entry and consume this occurrence. -/
+  | use {expected : List Expected} {actual : List Actual} {item : Actual} {entry : Expected} :
+      covers item entry = true → ReplayMatchesInOrder covers expected actual →
+      ReplayMatchesInOrder covers (entry :: expected) (item :: actual)
+
+private theorem ReplayMatchesInOrder.dropFirst {Expected Actual : Type}
+    {covers : Actual → Expected → Bool} {head : Expected} {tail : List Expected} {actual : List Actual}
+    (matched : ReplayMatchesInOrder covers (head :: tail) actual) :
+    ReplayMatchesInOrder covers tail actual := by
+  induction actual with
+  | nil => cases matched
+  | cons item rest ih =>
+    cases matched with
+    | skip _ following => exact .skip item (ih following)
+    | use _ following => exact .skip item following
+
+private theorem observedInOrder_empty {Expected Actual : Type} (covers : Actual → Expected → Bool)
+    (actual : List Actual) : observedInOrder [] actual covers = true := by
+  induction actual with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+/-- The executable matcher accepts exactly the ordered witnesses with distinct occurrences. -/
+theorem observedInOrder_iff {Expected Actual : Type} (covers : Actual → Expected → Bool)
+    (expected : List Expected) (actual : List Actual) :
+    observedInOrder expected actual covers = true ↔ ReplayMatchesInOrder covers expected actual := by
+  induction actual generalizing expected with
+  | nil =>
+    cases expected with
+    | nil => exact ⟨fun _ => .done [], fun _ => rfl⟩
+    | cons _ _ => exact ⟨fun h => by contradiction, fun h => by cases h⟩
+  | cons item rest ih =>
+    cases expected with
+    | nil => exact ⟨fun _ => .done _, fun _ => observedInOrder_empty covers _⟩
+    | cons entry more =>
+      by_cases hit : covers item entry = true
+      · have step : observedInOrder (entry :: more) (item :: rest) covers =
+            observedInOrder more rest covers := by simp [observedInOrder, hit]
+        rw [step, ih]
+        refine ⟨.use hit, fun matched => ?_⟩
+        cases matched with
+        | skip _ following => exact following.dropFirst
+        | use _ following => exact following
+      · have step : observedInOrder (entry :: more) (item :: rest) covers =
+            observedInOrder (entry :: more) rest covers := by simp [observedInOrder, hit]
+        rw [step, ih]
+        refine ⟨.skip item, fun matched => ?_⟩
+        cases matched with
+        | skip _ following => exact following
+        | use required _ => exact (hit required).elim
 
 private def checkPublicEventOrder (label : String) (expected actual : List ReplayPublicEvent) :
     Except String Unit := do
@@ -469,6 +583,18 @@ private def checkDisclosureOrder (s : GameState) (expected : List ReplayObserved
     reveal.onlyFor.forM (observeSeat s)
   unless observedInOrder expected actual CardDisclosure.covers do
     throw "the recorded card disclosures did not occur in order for the requested audiences"
+
+private def ReplayOccurrence.covers (actual : ReplayOccurrence) : ReplayObservedEntry → Bool
+  | .publicEvent event => actual.publicEvent.any (·.covers event)
+  | .disclosure audience cards => actual.disclosure.any (fun seen => CardDisclosure.covers seen ⟨audience, cards⟩)
+
+private def checkOccurrenceOrder (s : GameState) (expected : List ReplayObservedEntry)
+    (actual : List ReplayOccurrence) : Except String Unit := do
+  for entry in expected do
+    if let .disclosure audience _ := entry then
+      audience.forM (observeSeat s)
+  unless observedInOrder expected actual ReplayOccurrence.covers do
+    throw "the recorded public events and card disclosures did not occur in order for the requested audiences"
 
 private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : GameState)
     (events : List Event) (disclosures : List CardDisclosure) (before : Option GameState)
@@ -572,6 +698,10 @@ private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : Game
     let some actual := history.disclosuresAfter after
       | throw s!"card disclosure history after checkpoint {after} is unavailable"
     checkDisclosureOrder s expected actual
+  | .eventsAndDisclosuresInOrder after expected =>
+    let some actual := history.occurrencesAfter after
+      | throw s!"event and disclosure history after checkpoint {after} is unavailable"
+    checkOccurrenceOrder s expected actual
   | .clockCalled called => checkFactValue "clock called" called s.clock.isSome
   | .result expected =>
     match expected, s.result with

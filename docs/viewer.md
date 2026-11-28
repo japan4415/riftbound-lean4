@@ -187,6 +187,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 複数の手にまたがる公開・閲覧は `disclosuresAcrossAnswers` に `afterCheckpoint` と `disclosures` を指定する。開始地点の次の手から観測の `checkpoint` までを照合し、`through` があればその範囲で終点を探す。公開と特定の席だけの閲覧を同じ順序で記録できる。
 
+閲覧とドローなどの前後関係も確認するときは `eventsAndDisclosuresInOrder` に `afterCheckpoint` と `entries` を指定する。`entries` には `{"disclosure":{"onlyFor":{"n":0},"cards":[{"code":"OGN-001"}]}}` や `{"publicEvent":{"event":{"drew":{"seat":{"n":0}}}}}` を、起きた順に入れる。山札の公開は `publicEvent` または `disclosure` のどちらかに一度だけ記録する。
+
 `priority` には、映像で確認した通常の優先権（`neutral`）、Chain の優先権（`chain`）、Showdown の Focus（`showdown`）と、その席（`seat`）を指定できる。Showdown では Battlefield の所有者（`owner`）とカードコード（`field`）も指定する。連続 Pass 数は `passes` に指定し、分からない場合は `null` を使う。
 
 手番号を範囲でしか特定できない場合は、最初の候補を `checkpoint`、最後の候補を `through` に入れる。両端を含む範囲で、同じチェックポイントですべての `facts` が一致すれば照合が通る。再生が途中の場合、範囲内でまだ一致していない観測は `inspect` の `pendingObservations` に残る。`exactPrefix` は手と初期順序の確かさを示す。

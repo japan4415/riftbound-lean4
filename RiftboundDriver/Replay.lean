@@ -1414,37 +1414,63 @@ def ReplayPosition.fromState (state : GameState) (fields : List (PlayerId × Car
     (disclosures : List CardDisclosure := []) (answerExact : Bool := true) : ReplayPosition :=
   { state, fields, disclosures, answerExact }
 
-/-- Collect public events from the chronological recording, including steps later subject to a ruling. -/
+/-- Read the selected answer chunks from the chronological recording, including steps later
+subject to a ruling. -/
+private def ReplayPosition.answerHistory {α : Type} (current : ReplayPosition)
+    (history : List ReplayPosition) (count : Nat) (observe : ReplayPosition → ReplayPosition → List α) :
+    List α :=
+  collect count current history []
+where
+  collect : Nat → ReplayPosition → List ReplayPosition → List α → List α
+    | count + 1, next, prior :: earlier, suffix =>
+      collect count prior earlier (observe next prior ++ suffix)
+    | _, _, _, suffix => suffix
+
+private theorem ReplayPosition.answerHistory_eq {α : Type} (current : ReplayPosition)
+    (history : List ReplayPosition) (count : Nat) (observe : ReplayPosition → ReplayPosition → List α) :
+    current.answerHistory history count observe =
+      (((current :: history).zip history).take count).reverse.flatMap (fun (next, prior) => observe next prior) := by
+  have collect (count : Nat) (next : ReplayPosition) (prior : List ReplayPosition)
+      (suffix : List α) :
+      answerHistory.collect observe count next prior suffix =
+        ((((next :: prior).zip prior).take count).reverse.flatMap (fun (next, prior) => observe next prior)) ++
+          suffix := by
+    induction count generalizing next prior suffix with
+    | zero => simp [answerHistory.collect]
+    | succ count ih =>
+      cases prior with
+      | nil => simp [answerHistory.collect]
+      | cons previous earlier =>
+        simp [answerHistory.collect, ih, List.append_assoc]
+  simpa [answerHistory] using collect count current history []
+
+/-- Collect public events across the selected answers. -/
 def ReplayPosition.publicEventsAfter (current : ReplayPosition) (history : List ReplayPosition)
     (checkpoint afterCheckpoint : Nat) : List ReplayPublicEvent :=
-  collect (checkpoint - afterCheckpoint) current history []
-where
-  collect : Nat → ReplayPosition → List ReplayPosition → List ReplayPublicEvent → List ReplayPublicEvent
-    | count + 1, next, prior :: earlier, suffix =>
-      let events := ReplayPublicEvent.observe next.state (some prior.state) next.events
-      collect count prior earlier (events ++ suffix)
-    | _, _, _, suffix => suffix
+  current.answerHistory history (checkpoint - afterCheckpoint) fun next prior =>
+    ReplayPublicEvent.observe next.state (some prior.state) next.events
 
 /-- The public event history contains exactly the selected answer chunks, in chronological order. -/
 theorem ReplayPosition.publicEventsAfter_eq (current : ReplayPosition) (history : List ReplayPosition)
     (checkpoint afterCheckpoint : Nat) :
     current.publicEventsAfter history checkpoint afterCheckpoint =
       (((current :: history).zip history).take (checkpoint - afterCheckpoint)).reverse.flatMap
-        (fun (next, prior) => ReplayPublicEvent.observe next.state (some prior.state) next.events) := by
-  let observed (pair : ReplayPosition × ReplayPosition) :=
-    ReplayPublicEvent.observe pair.1.state (some pair.2.state) pair.1.events
-  have collect (count : Nat) (next : ReplayPosition) (prior : List ReplayPosition)
-      (suffix : List ReplayPublicEvent) :
-      publicEventsAfter.collect count next prior suffix =
-        ((((next :: prior).zip prior).take count).reverse.flatMap observed) ++ suffix := by
-    induction count generalizing next prior suffix with
-    | zero => simp [publicEventsAfter.collect]
-    | succ count ih =>
-      cases prior with
-      | nil => simp [publicEventsAfter.collect]
-      | cons previous earlier =>
-        simp [publicEventsAfter.collect, ih, observed, List.append_assoc]
-  simpa [publicEventsAfter, observed] using collect (checkpoint - afterCheckpoint) current history []
+        (fun (next, prior) => ReplayPublicEvent.observe next.state (some prior.state) next.events) :=
+  ReplayPosition.answerHistory_eq ..
+
+/-- Collect the public events and card disclosures together across the selected answers. -/
+def ReplayPosition.occurrencesAfter (current : ReplayPosition) (history : List ReplayPosition)
+    (checkpoint afterCheckpoint : Nat) : List ReplayOccurrence :=
+  current.answerHistory history (checkpoint - afterCheckpoint) fun next prior =>
+    ReplayOccurrence.capture next.state prior.state next.events next.disclosures
+
+/-- Mixed evidence uses exactly the selected answer chunks, in chronological order. -/
+theorem ReplayPosition.occurrencesAfter_eq (current : ReplayPosition) (history : List ReplayPosition)
+    (checkpoint afterCheckpoint : Nat) :
+    current.occurrencesAfter history checkpoint afterCheckpoint =
+      (((current :: history).zip history).take (checkpoint - afterCheckpoint)).reverse.flatMap
+        (fun (next, prior) => ReplayOccurrence.capture next.state prior.state next.events next.disclosures) :=
+  ReplayPosition.answerHistory_eq ..
 
 /-- Check the new checkpoint with access to the preceding chronological recording when requested. -/
 private def checkPositionObservations (pending : List ReplayObservation) (index : Nat)
@@ -1455,7 +1481,8 @@ private def checkPositionObservations (pending : List ReplayObservation) (index 
     (history.head?.map ReplayPosition.state) {
       publicEventsAfter := ifAvailable (next.publicEventsAfter history index),
       disclosuresAfter := ifAvailable fun after =>
-        (((next :: history).take (index - after)).reverse.flatMap (·.disclosures)) }
+        (((next :: history).take (index - after)).reverse.flatMap (·.disclosures)),
+      occurrencesAfter := ifAvailable (next.occurrencesAfter history index) }
 
 /-- One draw from a position in the deck at the rewind target. -/
 private structure DrawSlot extends ObservedDraw where
