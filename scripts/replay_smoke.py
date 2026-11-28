@@ -977,25 +977,34 @@ def check_missing_answer_comparison(folder: Path, command: Callable[..., str], a
     [public] = steps[revealed]["disclosures"]
     assert public["onlyFor"] is None
     game["observations"] = [
-        {"checkpoint": answer, "facts": [{"result": {"result": None}}]},
-        {"checkpoint": revealed, "facts": [{"disclosuresInOrder": {"disclosures": [
+        {"checkpoint": revealed, "source": "reveal", "facts": [{"disclosuresInOrder": {"disclosures": [
             {"onlyFor": None, "cards": [{"code": code} for code in public["cards"]]}]}}]},
+        {"checkpoint": 0, "source": "initial", "facts": [{"turn": {"number": 0}}]},
+        {"checkpoint": answer, "source": "ongoing", "facts": [{"result": {"result": None}}]},
+        {"checkpoint": revealed + 1, "facts": [{"turn": {"number": steps[revealed + 1]["state"]["turn"]}}]},
     ]
     prefix = inspect_game(folder, command, source, 1)
     trial = inspect_game(folder, command, source, 1, explain=True, compare=True)
     comparison = trial.pop("nextComparison")
     assert trial == prefix and prefix["checkpoint"] == looked and prefix["exactPrefix"]
+    assert prefix["matchedObservations"] == [{"observation": 1, "matchedAt": 0, "source": "initial"}]
     assert comparison["answer"] == answer and comparison["through"] == revealed and not comparison["supplied"]
     alternatives = comparison["candidates"]
     assert [item["answer"] for item in alternatives if "failure" not in item] == [yes]
     [matched] = [item for item in alternatives if item["answer"] == yes]
+    ongoing_match = {"observation": 2, "matchedAt": answer, "source": "ongoing"}
+    reveal_match = {"observation": 0, "matchedAt": revealed, "source": "reveal"}
     assert matched == {"answer": yes, "checkpoint": revealed,
-                       "checkedObservations": 2, "pendingObservations": 0}
+                       "checkedObservations": 2, "pendingObservations": 1,
+                       "matchedObservations": [ongoing_match, reveal_match], "pendingObservationRows": [3]}
     [rejected] = [item for item in alternatives if item["answer"] == no]
     assert rejected["failure"]["kind"] == "answer" and rejected["failure"]["answer"] == revealed
+    assert rejected["matchedObservations"] == [ongoing_match] and rejected["pendingObservationRows"] == [0, 3]
     concessions = [item for item in alternatives if
                    item["answer"]["observed"]["action"]["kind"] == "concede"]
     assert concessions and all(item["failure"]["kind"] == "observation" for item in concessions)
+    assert all("matchedObservations" not in item and item["pendingObservationRows"] == [0, 2, 3]
+               for item in concessions)
     candidates = folder / "choice-candidates.json"
     inferred = {"inferred": {"action": yes["observed"]["action"], "evidence": "next visible selection"}}
     candidates.write_text(json.dumps([inferred]), encoding="utf-8")
@@ -1028,7 +1037,9 @@ def check_missing_answer_comparison(folder: Path, command: Callable[..., str], a
     assert result["supplied"] and result["answer"] == result["through"] == 1
     rejected, matched = result["candidates"]
     assert rejected["failure"]["kind"] == "observation" and rejected["checkpoint"] == 0
-    assert matched == {"answer": shuffle, "checkpoint": 1, "checkedObservations": 1, "pendingObservations": 0}
+    assert rejected["pendingObservationRows"] == [0] and "matchedObservations" not in rejected
+    assert matched == {"answer": shuffle, "checkpoint": 1, "checkedObservations": 1,
+                       "pendingObservations": 0, "matchedObservations": [{"observation": 0, "matchedAt": 1}]}
     original = supplied.read_bytes()
     command("inspect", folder / "inspect-input.json", "1", supplied, "--compare-next", supplied,
             error="the replay output must be a different file from the input")
@@ -1056,7 +1067,13 @@ def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dic
                       "cards": [{"code": catalog[str(obj)]["card"]} for obj in deck], "offset": None}})
         answers[number - 1] = gap
     game["answers"] = answers
-    game["observations"] = [{"checkpoint": 4, "facts": facts}]
+    game["observations"] = [
+        {"checkpoint": 4, "source": "still setting up", "facts": [{"phase": {"phase": "setup"}}]},
+        {"checkpoint": 4, "source": "both Main Decks", "facts": facts},
+        {"checkpoint": 0, "facts": [{"turn": {"number": 0}}]},
+        {"checkpoint": 2, "through": 3, "source": "after first shuffles",
+         "facts": [{"turn": {"number": steps[2]["state"]["turn"]}}]},
+    ]
     table = folder / "gap-candidates.json"
 
     def compare(record, candidates):
@@ -1073,13 +1090,22 @@ def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dic
         assert [choice["answer"] for choice in branch["choices"]] == [1, 3]
     [matched] = [branch for branch in compared["branches"] if "failure" not in branch]
     assert [choice["candidate"] for choice in matched["choices"]] == [row["candidates"][1] for row in rows]
-    assert matched["checkpoint"] == 4 and matched["checkedObservations"] == 1
+    assert matched["checkpoint"] == 4 and matched["checkedObservations"] == 3
+    mid_match = {"observation": 3, "matchedAt": 2, "source": "after first shuffles"}
+    assert matched["matchedObservations"] == [mid_match,
+        {"observation": 0, "matchedAt": 4, "source": "still setting up"},
+        {"observation": 1, "matchedAt": 4, "source": "both Main Decks"}]
+    assert "pendingObservationRows" not in matched
     rejected = [branch for branch in compared["branches"] if "failure" in branch]
     assert all(branch["checkpoint"] == 3 and branch["failure"]["answer"] == 4 and
                branch["failure"]["kind"] == "observation" for branch in rejected)
+    assert all(branch["matchedObservations"] == [mid_match] and branch["pendingObservationRows"] == [0, 1]
+               for branch in rejected)
     waiting = compare(source, rows[:1])["branches"]
     assert len(waiting) == 2 and all(branch["needsCandidatesAt"] == 3 and branch["checkpoint"] == 2
                                     for branch in waiting)
+    assert all(branch["matchedObservations"] == [mid_match] and branch["pendingObservationRows"] == [0, 1]
+               for branch in waiting)
     bad = compare(source, [rows[0], rows[0]])
     assert not bad["branches"] and "distinct answers" in bad["inputError"]
     bad = compare(source, [rows[0], {**rows[1], "answer": 2}])

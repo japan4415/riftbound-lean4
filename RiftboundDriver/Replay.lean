@@ -2034,6 +2034,16 @@ inductive ReplayNextCandidates where
   /-- Try the declarations supplied by the source, including recorded chance or rulings. -/
   | supplied (answers : List ReplayAnswer)
 
+/-- The input row and checkpoint at which an independently recorded observation matched. -/
+structure ReplayObservationMatch where
+  /-- Zero-based position in the input's `observations` array. -/
+  observation : Nat
+  /-- Number of answers applied when all facts in that row matched. -/
+  matchedAt : Nat
+  /-- The optional source label supplied with this observation. -/
+  source? : Option String := none
+deriving ToJson
+
 /-- Where the comparison got to under one hypothetical answer. -/
 structure ReplayCandidateResult where
   /-- The hypothetical answer, in input format. -/
@@ -2044,6 +2054,10 @@ structure ReplayCandidateResult where
   checkedObservations : Nat
   /-- Observations still to check in this alternative. -/
   pendingObservations : Nat
+  /-- Source rows and checkpoints newly matched in this alternative. -/
+  matchedObservations? : Option (Array ReplayObservationMatch) := none
+  /-- Source row numbers still pending in this alternative. -/
+  pendingObservationRows? : Option (List Nat) := none
   /-- Successful answers in this branch that were inferred or ambiguous. -/
   inexactAnswers? : Option (Array ReplayUncertainAnswer) := none
   /-- The first answer or observation error under this alternative, if any. -/
@@ -2090,6 +2104,10 @@ structure ReplayGapBranch where
   checkedObservations : Nat
   /-- Observations that remain unchecked. -/
   pendingObservations : Nat
+  /-- Source rows and checkpoints newly matched in this branch. -/
+  matchedObservations? : Option (Array ReplayObservationMatch) := none
+  /-- Source row numbers still pending in this branch. -/
+  pendingObservationRows? : Option (List Nat) := none
   /-- Successful answers in this branch that were inferred or ambiguous. -/
   inexactAnswers? : Option (Array ReplayUncertainAnswer) := none
   /-- The first missing answer for which this branch needs alternatives. -/
@@ -2108,16 +2126,6 @@ structure ReplayGapComparison where
   branches : List ReplayGapBranch
   /-- A problem with the supplied candidate table. -/
   inputError? : Option String := none
-deriving ToJson
-
-/-- The input row and checkpoint at which an independently recorded observation matched. -/
-structure ReplayObservationMatch where
-  /-- Zero-based position in the input's `observations` array. -/
-  observation : Nat
-  /-- Number of answers applied when all facts in that row matched. -/
-  matchedAt : Nat
-  /-- The optional source label supplied with this observation. -/
-  source? : Option String := none
 deriving ToJson
 
 /-- The reproducible prefix of the supplied answers, with an optional diagnostic at its end. -/
@@ -2198,6 +2206,27 @@ theorem ReplayObservationMatch.reported_facts {inputRows : List (ReplayObservati
   exact ⟨row, original, rfl, ReplayObservation.checkAt_removed_matched checked
     (indexed (row, number) original) removed⟩
 
+private structure ReplayObservationProgress where
+  pending : List ReplayObservation
+  sourceRows : List (ReplayObservation × Nat)
+  matched : Array ReplayObservationMatch := #[]
+
+/-- Update the scheduled facts and align newly matched source rows at a successful checkpoint. -/
+private def ReplayObservationProgress.afterCheck (progress : ReplayObservationProgress)
+    (pending : List ReplayObservation) (checkpoint : Nat) : ReplayObservationProgress :=
+  if pending.length < progress.pending.length then
+    let (waiting, matched) := ReplayObservationMatch.collect progress.sourceRows pending checkpoint
+    ⟨pending, waiting, progress.matched ++ matched.toArray⟩
+  else { progress with pending }
+
+private def ReplayObservationProgress.matched? (progress : ReplayObservationProgress) :
+    Option (Array ReplayObservationMatch) :=
+  if progress.matched.isEmpty then none else some progress.matched
+
+private def ReplayObservationProgress.pendingRows? (progress : ReplayObservationProgress) :
+    Option (List Nat) :=
+  if progress.sourceRows.isEmpty then none else some (progress.sourceRows.map Prod.snd)
+
 private def inspectAnswer (input : GameInputs) (history : List ReplayPosition)
     (pending : List ReplayObservation) (index fuel : Nat) (answer : ReplayAnswer) :
     Except ReplayInspectionFailure (ReplayPosition × List ReplayObservation) := do
@@ -2209,28 +2238,30 @@ private def inspectAnswer (input : GameInputs) (history : List ReplayPosition)
   return (next, remaining)
 
 private def compareCandidate (input : GameInputs) (history : List ReplayPosition)
-    (pending : List ReplayObservation) (checkpoint fuel : Nat) (tail : List ReplayAnswer)
+    (initial : ReplayObservationProgress) (checkpoint fuel : Nat) (tail : List ReplayAnswer)
     (candidate : ReplayAnswer) : ReplayCandidateResult := Id.run do
   let mut history := history
   let mut current := checkpoint
-  let mut remaining := pending
+  let mut observations := initial
   let mut inexact := #[]
   let mut failure := none
   for answer in candidate :: tail do
     let index := current + 1
-    match inspectAnswer input history remaining index fuel answer with
+    match inspectAnswer input history observations.pending index fuel answer with
     | .error error =>
       failure := some error
       break
     | .ok (next, stillPending) =>
       current := index
       history := next :: history
-      remaining := stillPending
+      observations := observations.afterCheck stillPending index
       if !next.answerExact then
         inexact := inexact.push ⟨index, answer.inferenceEvidence⟩
   return {
-    answer := candidate, checkpoint := current, checkedObservations := pending.length - remaining.length,
-    pendingObservations := remaining.length,
+    answer := candidate, checkpoint := current,
+    checkedObservations := initial.pending.length - observations.pending.length,
+    pendingObservations := observations.pending.length,
+    matchedObservations? := observations.matched?, pendingObservationRows? := observations.pendingRows?,
     inexactAnswers? := if inexact.isEmpty then none else some inexact, failure? := failure }
 
 private def automaticNextCandidates (input : GameInputs) (s : GameState) :
@@ -2246,7 +2277,7 @@ private def automaticNextCandidates (input : GameInputs) (s : GameState) :
   | none => return (legalActions s).map .observed
 
 private def compareNextAnswer (input : GameInputs) (current : ReplayPosition)
-    (history : List ReplayPosition) (pending : List ReplayObservation) (checkpoint fuel : Nat)
+    (history : List ReplayPosition) (observations : ReplayObservationProgress) (checkpoint fuel : Nat)
     (choice : ReplayNextCandidates) : ReplayNextComparison :=
   let answer := checkpoint + 1
   let tail := (input.answers.toList.drop answer).takeWhile (fun
@@ -2257,12 +2288,12 @@ private def compareNextAnswer (input : GameInputs) (current : ReplayPosition)
     | .supplied candidates => (true, .ok candidates)
   match alternatives with
   | .ok candidates => ⟨answer, answer + tail.length, supplied,
-      candidates.map (compareCandidate input history pending checkpoint fuel tail), none⟩
+      candidates.map (compareCandidate input history observations checkpoint fuel tail), none⟩
   | .error why => ⟨answer, answer + tail.length, supplied, [], some why⟩
 
 private structure ReplayGapProgress where
   history : List ReplayPosition
-  pending : List ReplayObservation
+  observations : ReplayObservationProgress
   checkpoint : Nat
   choices : List ReplayGapChoice := []
   inexact : Array ReplayUncertainAnswer := #[]
@@ -2277,18 +2308,21 @@ private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandid
       throw s!"answer {row.answer} has a candidate that is itself unknown"
 
 private def compareGapAnswers (input : GameInputs) (history : List ReplayPosition)
-    (pending : List ReplayObservation) (checkpoint fuel : Nat) (rows : List ReplayGapCandidates) :
+    (observations : ReplayObservationProgress) (checkpoint fuel : Nat) (rows : List ReplayGapCandidates) :
     ReplayGapComparison :=
   let first := checkpoint + 1
   match checkGapCandidates input rows with
   | .error error => ⟨first, input.answers.size, [], some error⟩
   | .ok () => ⟨first, input.answers.size,
-      search (input.answers.toList.drop checkpoint) { history, pending, checkpoint }, none⟩
+      search (input.answers.toList.drop checkpoint) { history, observations, checkpoint }, none⟩
 where
   finish (progress : ReplayGapProgress) (needs : Option Nat := none)
       (failure : Option ReplayInspectionFailure := none) : ReplayGapBranch :=
     { choices := progress.choices.reverse, checkpoint := progress.checkpoint,
-      checkedObservations := pending.length - progress.pending.length, pendingObservations := progress.pending.length,
+      checkedObservations := observations.pending.length - progress.observations.pending.length,
+      pendingObservations := progress.observations.pending.length,
+      matchedObservations? := progress.observations.matched?,
+      pendingObservationRows? := progress.observations.pendingRows?,
       inexactAnswers? := if progress.inexact.isEmpty then none else some progress.inexact,
       needsCandidatesAt? := needs, failure? := failure }
   search (remaining : List ReplayAnswer) (progress : ReplayGapProgress) : List ReplayGapBranch :=
@@ -2299,13 +2333,14 @@ where
       let proceed (candidate : ReplayAnswer) (fromGap : Bool) :=
         let current := if fromGap then
           { progress with choices := ⟨index, candidate⟩ :: progress.choices } else progress
-        match inspectAnswer input current.history current.pending index fuel candidate with
+        match inspectAnswer input current.history current.observations.pending index fuel candidate with
         | .error error => [finish current (failure := some error)]
         | .ok (next, waiting) =>
           let inexact := if next.answerExact then current.inexact else
             current.inexact.push ⟨index, candidate.inferenceEvidence⟩
           search tail { current with
-            history := next :: current.history, pending := waiting, checkpoint := index, inexact }
+            history := next :: current.history, observations := current.observations.afterCheck waiting index,
+            checkpoint := index, inexact }
       match answer with
       | .unknown _ =>
         match (rows.find? (·.answer == index)).map (·.candidates) with
@@ -2315,13 +2350,12 @@ where
 
 private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat) (captureFailure : Bool) :
-    Except String (ReplayInspection × List ReplayPosition × List ReplayObservation) := do
+    Except String (ReplayInspection × List ReplayPosition × ReplayObservationProgress) := do
   let initial := ReplayPosition.fromState (← input.initial db config)
   let schedule ← input.observationSchedule
-  let mut pending ← ReplayObservation.checkAt schedule 0 initial.state []
+  let pending ← ReplayObservation.checkAt schedule 0 initial.state []
   let (waiting, matched) := ReplayObservationMatch.collect (input.observations?.getD []).zipIdx pending 0
-  let mut sourceRows := waiting
-  let mut alignments := matched.toArray
+  let mut observations : ReplayObservationProgress := ⟨pending, waiting, matched.toArray⟩
   let mut history : List ReplayPosition := [initial]
   let mut checkpoint := 0
   let mut missing := none
@@ -2332,17 +2366,13 @@ private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfi
       missing := some description
       break
     let index := checkpoint + 1
-    match inspectAnswer input history pending index fuel answer with
+    match inspectAnswer input history observations.pending index fuel answer with
     | .error reason =>
       unless captureFailure do throw reason.message
       failure := some reason
       break
     | .ok (next, remaining) =>
-      if remaining.length < pending.length then
-        let (waiting, matched) := ReplayObservationMatch.collect sourceRows remaining index
-        sourceRows := waiting
-        alignments := alignments ++ matched.toArray
-      pending := remaining
+      observations := observations.afterCheck remaining index
       history := next :: history
       checkpoint := index
       if !next.answerExact then
@@ -2352,23 +2382,24 @@ private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfi
     checkpoint, missing, failure, position, chooser := input.chooser, inexactAnswers,
     exact := input.openingOrderEvidence?.isNone && inexactAnswers.isEmpty,
     openingOrderEvidence := input.openingOrderEvidence?,
-    checkedObservations := schedule.length - pending.length,
-    pendingObservations := pending.length,
-    matchedObservations := alignments,
+    checkedObservations := schedule.length - observations.pending.length,
+    pendingObservations := observations.pending.length,
+    matchedObservations := observations.matched,
     bo1Initiative := input.awaitsBo1Initiative position.state,
     bo1Sideboard := input.awaitsBo1Sideboard position.state }
-  return (inspection, history, pending)
+  return (inspection, history, observations)
 
 /-- Run the recorded prefix without inventing a choice for an unknown answer. -/
 def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat := 100) (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none)
     (compareGaps : Option (List ReplayGapCandidates) := none) :
     Except String ReplayInspection := do
-  let (inspection, history, pending) ← inspectPrefix input db config fuel captureFailure
+  let (inspection, history, observed) ← inspectPrefix input db config fuel captureFailure
+  let observations := { observed with matched := #[] }
   let comparison := compareNext.filter (fun _ => inspection.missing.isSome) |>.map
-    (compareNextAnswer input inspection.position history pending inspection.checkpoint fuel)
+    (compareNextAnswer input inspection.position history observations inspection.checkpoint fuel)
   let gaps := compareGaps.filter (fun _ => inspection.missing.isSome) |>.map
-    (compareGapAnswers input history pending inspection.checkpoint fuel)
+    (compareGapAnswers input history observations inspection.checkpoint fuel)
   return { inspection with nextComparison? := comparison, gapComparison? := gaps }
 
 /-- A hypothetical comparison changes only its own report, including on an inspection failure. -/
