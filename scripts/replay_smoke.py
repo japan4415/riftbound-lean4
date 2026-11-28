@@ -1656,6 +1656,8 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
             "score": points, "legendXp": state["xp"][seat], "hand": source_zone(seat, "hand"),
             "base": base, "trash": source_zone(seat, "trash"), "runeArea": runes}})
     assert original[0]["board"]["runeArea"]
+    private_deck = source_zone(0, "mainDeck")[::-1]
+    original[0]["board"]["deck"] = private_deck
     middle = {"phase": "in_game", "activeTurnPlayerId": f"seat-{state['active']}", "players": original}
     final = view["games"][1]["steps"][-1]
     [winning_seat] = final["state"]["result"]["won"]
@@ -1667,13 +1669,13 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
     source, archive = folder / "atlas-input.json", folder / "atlas-archive.json"
     inputs = deepcopy(saved["input"])
 
-    def import_frame(snapshot, checkpoint, game):
+    def import_frame(snapshot, checkpoint, game, deck_orders=()):
         raw = {"format": "riftatlas-replay", "root": {"r": 0},
                "nodes": [["o", [["frames", [None, {"state": snapshot}]]]]]}
         atlas.write_text(json.dumps(raw), encoding="utf-8")
         alignment.write_text(json.dumps({
             "seats": [{"source": 1, "target": 0}, {"source": 0, "target": 1}],
-            "frames": [{"frame": 1, "checkpoint": checkpoint}],
+            "frames": [{"frame": 1, "checkpoint": checkpoint, "deckOrders": list(deck_orders)}],
         }), encoding="utf-8")
         imported = json.loads(subprocess.check_output(
             [sys.executable, "-B", ROOT / "scripts/audit_atlas_replay.py",
@@ -1681,7 +1683,7 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
         inputs["games"][game].update(imported)
 
     def write_input() -> None:
-        import_frame(middle, checkpoint, 0)
+        import_frame(middle, checkpoint, 0, [{"source": 1, "zone": "mainDeck", "top": "last"}])
         import_frame(ending, final["i"], 1)
         source.write_text(json.dumps(inputs), encoding="utf-8")
 
@@ -1691,7 +1693,14 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
     imported = json.loads(archive.read_bytes())
     assert [game["checkpoints"] for game in imported["games"]] == [game["checkpoints"] for game in saved["games"]]
     assert {next(iter(fact)) for fact in inputs["games"][0]["observations"][0]["facts"]} >= {
-        "score", "xp", "active", "zoneContains", "runeStates", "zoneCount"}
+        "score", "xp", "active", "zoneContains", "runeStates", "zoneCount", "recordedDeckOrder"}
+
+    other = next(i for i, card in enumerate(private_deck) if card["cardCode"] != private_deck[0]["cardCode"])
+    private_deck[0], private_deck[other] = private_deck[other], private_deck[0]
+    write_input()
+    failed = inspect_game(folder, command, inputs, 1, explain=True)["failure"]
+    assert failed["observation"] == 0 and "recorded deck order differs" in failed["message"]
+    private_deck[0], private_deck[other] = private_deck[other], private_deck[0]
 
     first_rune = original[0]["board"]["runeArea"][0]
     first_rune["exhausted"] = not first_rune["exhausted"]

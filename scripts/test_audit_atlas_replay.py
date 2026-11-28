@@ -168,6 +168,43 @@ class AtlasReplayAuditTest(unittest.TestCase):
                 state["gameOutcome"] = {"winnerPlayerIds": winners}
                 self.assertEqual(extract_observations(replay, anchors)["observations"][0]["facts"], facts[:-1])
 
+    def test_deck_orders_require_explicit_orientation_and_complete_faces(self):
+        main = [{"id": "m1", "cardCode": "UNL-220"}, {"id": "m2", "cardCode": "OGN-001"}]
+        runes = [{"id": "r1", "cardCode": "OGN-042"}, {"id": "r2", "cardCode": "OGN-089"}]
+        board = {"deck": main, "runeDeck": runes}
+        frame = {"state": {"players": [{"seat": 4, "board": board}]}}
+        replay = {"format": "riftatlas-replay", "nodes": [["o", [["frames", [frame]]]]], "root": {"r": 0}}
+        anchor = {"frame": 0, "checkpoint": 7}
+        mapping = {"seats": [{"source": 4, "target": 1}], "frames": [anchor]}
+
+        def facts():
+            return extract_observations(replay, mapping)["observations"][0]["facts"]
+
+        self.assertEqual([next(iter(fact)) for fact in facts()], ["zoneCount", "zoneCount"])
+        orders = [{"source": 4, "zone": "mainDeck", "top": "last"},
+                  {"source": 4, "zone": "runeDeck", "top": "first"}]
+        anchor["deckOrders"] = orders
+        self.assertEqual(facts()[-2:], [
+            {"recordedDeckOrder": {"zone": {"player": {"p": {"n": 1}, "k": "mainDeck"}},
+                                   "cards": [{"code": "OGN-001"}, {"code": "OGN-013"}], "offset": None}},
+            {"recordedDeckOrder": {"zone": {"player": {"p": {"n": 1}, "k": "runeDeck"}},
+                                   "cards": [{"code": "OGN-042"}, {"code": "OGN-089"}], "offset": None}},
+        ])
+        for request, diagnostic in [
+            ([{"source": 4, "zone": "mainDeck"}], "explicit top"),
+            ([{**orders[0], "zone": "hand"}], "Main Deck or Rune Deck"),
+            ([orders[0], orders[0]], "requested more than once"),
+        ]:
+            anchor["deckOrders"] = request
+            with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(ValueError, diagnostic):
+                facts()
+        anchor["deckOrders"] = orders
+        for value in (None, [], [main[0], main[0]], [main[0], {**main[1], "hidden": True}],
+                      [main[0], {**main[1], "cardCode": "UNKNOWN-001"}]):
+            board["deck"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "no fully identified visible deck order"):
+                facts()
+
 
 if __name__ == "__main__":
     unittest.main()

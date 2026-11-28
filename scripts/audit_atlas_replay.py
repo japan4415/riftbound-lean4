@@ -207,8 +207,8 @@ def observation_card_catalog() -> tuple[dict[str, str], set[str]]:
     return {code: next(iter(ids)) for code, ids in aliases.items() if len(ids) == 1}, runes
 
 
-def public_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
-    """Read only independently identified, visible card faces from a public zone."""
+def identified_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
+    """Read independently identified, unmasked card faces in source order."""
     cards = [graph.object(entry) or {} for entry in entries]
     ids = Counter(card["id"] for card in cards if isinstance(card.get("id"), str))
     found = []
@@ -227,8 +227,38 @@ def mapped_player_ids(players: dict[int, dict], seats: dict[int, int]) -> dict[s
             and identities[player["id"]] == 1}
 
 
+def deck_order_facts(graph: ReplayGraph, players: dict[int, dict], seats: dict[int, int],
+                     requests: object, codes: dict[str, str]) -> list[dict]:
+    if not isinstance(requests, list):
+        raise ValueError("deckOrders must be a list")
+    facts, used = [], set()
+    for request in requests:
+        if not isinstance(request, dict):
+            raise ValueError("deck order mappings need source, zone and top")
+        source, zone, top = request.get("source"), request.get("zone"), request.get("top")
+        if not natural(source) or source not in seats or zone not in ("mainDeck", "runeDeck"):
+            raise ValueError("a deck order needs a mapped source seat and a Main Deck or Rune Deck")
+        if top not in ("first", "last"):
+            raise ValueError("a deck order needs an explicit top of first or last")
+        key = (source, zone)
+        if key in used:
+            raise ValueError("a deck order was requested more than once for the same source seat and zone")
+        used.add(key)
+        board = graph.object(players[source].get("board")) or {}
+        entries = zone_entries(graph, board.get(OPENING_ZONES[zone]))
+        seen = identified_cards(graph, entries or [], codes)
+        if not entries or len(seen) != len(entries):
+            raise ValueError(f"source seat {source} {zone} has no fully identified visible deck order")
+        ordered = seen if top == "first" else reversed(seen)
+        facts.append({"recordedDeckOrder": {
+            "zone": {"player": {"p": {"n": seats[source]}, "k": zone}},
+            "cards": [{"code": code} for code, _ in ordered], "offset": None,
+        }})
+    return facts
+
+
 def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
-                codes: dict[str, str], rune_ids: set[str]) -> list[dict]:
+                codes: dict[str, str], rune_ids: set[str], deck_orders: object) -> list[dict]:
     players = seat_players(graph, state)
     if seats.keys() - players.keys():
         raise ValueError("a mapped source seat is absent from the selected state")
@@ -247,12 +277,12 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
             if count is not None:
                 facts.append({"zoneCount": {"zone": {"player": {"p": seat, "k": name}}, "count": count}})
         for zone in PUBLIC_ZONES:
-            seen = public_cards(graph, zone_entries(graph, board.get(zone)) or [], codes)
+            seen = identified_cards(graph, zone_entries(graph, board.get(zone)) or [], codes)
             if seen:
                 facts.append({"zoneContains": {"zone": {"player": {"p": seat, "k": zone}},
                                                "cards": [{"code": code} for code, _ in seen]}})
         entries = zone_entries(graph, board.get("runeArea")) or []
-        runes = public_cards(graph, entries, codes)
+        runes = identified_cards(graph, entries, codes)
         if runes and len(runes) == len(entries) and all(
                 code in rune_ids and type(rune.get("exhausted")) is bool for code, rune in runes):
             facts.append({"runeStates": {"seat": seat, "runes": [
@@ -266,7 +296,7 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
     if (winners and all(isinstance(winner, str) and winner in identities for winner in winners)
             and len(set(winners)) == len(winners)):
         facts.append({"result": {"result": {"won": {"winners": [{"n": identities[winner]} for winner in winners]}}}})
-    return facts
+    return facts + deck_order_facts(graph, players, seats, deck_orders, codes)
 
 
 def extract_observations(raw: object, anchors: object) -> dict:
@@ -297,7 +327,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
         if state is None:
             raise ValueError(f"source frame {index} has no state")
         try:
-            facts = frame_facts(graph, state, seats, codes, rune_ids)
+            facts = frame_facts(graph, state, seats, codes, rune_ids, pair.get("deckOrders", []))
         except ValueError as error:
             raise ValueError(f"source frame {index}: {error}") from error
         if not facts:

@@ -163,9 +163,11 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 }
 ```
 
-`source` はRiftAtlasの席番号、`target` はLean側の席番号。手番号を特定できるときは `through` を省略する。出力された `observations` を対象ゲームの観測に追記できる。2席の得点と、コードと識別子が各要素に入っている手札・山札の枚数を抽出する。空配列や伏せ札を含む列からは枚数を確定しない。操作やシャッフル順は別に転記する。
+`source` はRiftAtlasの席番号、`target` はLean側の席番号。手番号を特定できるときは `through` を省略する。出力された `observations` を対象ゲームの観測に追記できる。2席の得点と、コードと識別子が各要素に入っている手札・山札の枚数を抽出する。空配列や伏せ札を含む列からは枚数を確定しない。各操作は別に転記する。
 
 明示されたXP、対応付けできた手番プレイヤーと勝者、BaseとTrashで確認できたカードも抽出する。既知の刷り違いは同じ論理カードIDに変換し、伏せ札と重複した識別子はカードの観測から外す。Runeは、全てのカードと消耗状態を確認できたときに照合する。勝者は記録の `winnerPlayerIds` から読み取る。
+
+元記録で山札の全カードと向きを確認できる場合は、対象の `frames` 行に `"deckOrders": [{"source": 0, "zone": "mainDeck", "top": "last"}]` を追加する。`zone` は `mainDeck` または `runeDeck`、`top` は元の配列の先頭が山札の一番上なら `first`、末尾が一番上なら `last` を指定する。この指定ではカードコードを上から順に `recordedDeckOrder` として出力する。伏せ札や識別できないカードを含む場合は、そのフレームでエラーを返す。
 
 ```sh
 .lake/build/bin/riftbound-replay inspect INPUT.json 2 next.json
