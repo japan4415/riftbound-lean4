@@ -98,6 +98,7 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
   let alignments := if inspection.matchedObservations.isEmpty then [] else
     [("matchedObservations", toJson inspection.matchedObservations)]
   let comparison := inspection.nextComparison?.map (fun value => ("nextComparison", toJson value))
+  let gaps := inspection.gapComparison?.map (fun value => ("gapComparison", toJson value))
   return Json.mkObj ([
     ("game", toJson number), ("checkpoint", toJson inspection.checkpoint),
     ("nextAnswer", toJson (if live then some (inspection.checkpoint + 1) else none)),
@@ -109,7 +110,7 @@ private def inspectionJson (number : Nat) (inspection : ReplayInspection) : Exce
     ("pendingObservations", toJson inspection.pendingObservations),
     ("turnOrder", toJson state.turnOrder), ("clockCalled", toJson state.clock.isSome),
     ("state", board), ("decision", decision), ("choices", toJson choices)] ++ alignments ++
-    failure.toList ++ comparison.toList)
+    failure.toList ++ comparison.toList ++ gaps.toList)
 
 private def withInspectionDefaults (input : Json) (defaults : List (String × Json)) : Json :=
   match input with
@@ -117,17 +118,24 @@ private def withInspectionDefaults (input : Json) (defaults : List (String × Js
       if (json.getObjVal? field).isOk then json else json.setObjVal! field value) input
   | _ => input
 
-private def inspectInput (command : String) (input : Json) (number : Nat) (captureFailure : Bool)
-    (compareNext : Option ReplayNextCandidates) :
+private structure InspectionOptions where
+  explain : Bool
+  compareNext? : Option ReplayNextCandidates := none
+  compareGaps? : Option (List ReplayGapCandidates) := none
+  otherInputs : List System.FilePath := []
+
+private def inspectInput (command : String) (input : Json) (number : Nat) (options : InspectionOptions) :
     Except String ReplayInspection := do
   if command == "inspect-ffa" then
     unless number == 1 do throw "the game number must be 1 for free-for-all"
     let script : FreeForAllInputs ← fromJson? input
-    return ← script.inspect (captureFailure := captureFailure) (compareNext := compareNext)
+    return ← script.inspect (captureFailure := options.explain) (compareNext := options.compareNext?)
+      (compareGaps := options.compareGaps?)
   let input := withInspectionDefaults input [("ending", toJson ReplayMatchEnd.finalGame)]
   if command == "inspect" then
     let script : MatchInputs ← fromJson? input
-    return ← script.inspect number (captureFailure := captureFailure) (compareNext := compareNext)
+    return ← script.inspect number (captureFailure := options.explain) (compareNext := options.compareNext?)
+      (compareGaps := options.compareGaps?)
   let games ← input.getObjValAs? (Array Json) "games"
   unless 0 < number && number <= games.size do throw "the game number is outside the match"
   let index := number - 1
@@ -135,19 +143,23 @@ private def inspectInput (command : String) (input : Json) (number : Nat) (captu
     ("ending", toJson TeamGameEnd.matchEnded), ("points", toJson ((0, 0) : Nat × Nat)),
     ("battlefields", Json.arr #[]), ("timed", toJson false)]
   let script : TeamMatchRecord ← fromJson? (input.setObjVal! "games" (toJson (games.set! index game)))
-  script.inspect number (captureFailure := captureFailure) (compareNext := compareNext)
+  script.inspect number (captureFailure := options.explain) (compareNext := options.compareNext?)
+    (compareGaps := options.compareGaps?)
 
-private def inspectionOptions (flags : List String) :
-    IO (Bool × Option ReplayNextCandidates × List System.FilePath) := do
+private def inspectionOptions (flags : List String) : IO InspectionOptions := do
   let explain := flags.contains "--explain"
   match flags.erase "--explain" with
-  | [] => pure (explain, none, [])
-  | ["--compare-next"] => pure (explain, some .automatic, [])
+  | [] => pure { explain }
+  | ["--compare-next"] => pure { explain, compareNext? := some .automatic }
   | ["--compare-next", path] => do
     if path.startsWith "--" then throw (IO.userError "expected a file of replay answers after --compare-next")
     let answers ← IO.ofExcept (fromJson? (← readJson path))
-    pure (explain, some (.supplied answers), [path])
-  | _ => throw (IO.userError "expected --explain or --compare-next followed by an optional file of replay answers")
+    pure { explain, compareNext? := some (.supplied answers), otherInputs := [path] }
+  | ["--compare-gaps", path] => do
+    if path.startsWith "--" then throw (IO.userError "expected a candidate table after --compare-gaps")
+    let rows ← IO.ofExcept (fromJson? (← readJson path))
+    pure { explain, compareGaps? := some rows, otherInputs := [path] }
+  | _ => throw (IO.userError "expected --explain and either --compare-next [FILE] or --compare-gaps FILE")
 
 private def collectGame {α : Type} (input : GameInputs) (config : GameConfig) (fuel : Nat)
     (initial : GameState → α)
@@ -320,10 +332,10 @@ def main (args : List String) : IO UInt32 := do
     | command@"inspect" :: input :: game :: output :: flags
     | command@"inspect-team" :: input :: game :: output :: flags
     | command@"inspect-ffa" :: input :: game :: output :: flags =>
-      let (explain, compareNext, otherInputs) ← inspectionOptions flags
+      let options ← inspectionOptions flags
       let some number := game.toNat? | throw (IO.userError "the game number must be a positive integer")
-      let inspection ← IO.ofExcept (inspectInput command (← readJson input) number explain compareNext)
-      writeJson input output (← IO.ofExcept (inspectionJson number inspection)) otherInputs
+      let inspection ← IO.ofExcept (inspectInput command (← readJson input) number options)
+      writeJson input output (← IO.ofExcept (inspectionJson number inspection)) options.otherInputs
       return 0
     | ["record", input, output] =>
       let script : MatchInputs ← IO.ofExcept (fromJson? (← readJson input))
@@ -417,7 +429,7 @@ def main (args : List String) : IO UInt32 := do
     | _ =>
       IO.eprintln "usage: riftbound-replay record INPUT.json ARCHIVE.json | verify ARCHIVE.json | view ARCHIVE.json TRACE.json | check-team TEAM.json | record-team TEAM.json ARCHIVE.json | verify-team ARCHIVE.json | view-team ARCHIVE.json TRACE.json | record-ffa INPUT.json ARCHIVE.json | verify-ffa ARCHIVE.json | view-ffa ARCHIVE.json TRACE.json"
       IO.eprintln "       riftbound-replay revalidate[-team|-ffa] ARCHIVE.json UPDATED.json"
-      IO.eprintln "       riftbound-replay inspect[-team|-ffa] INPUT.json GAME OUTPUT.json [--explain] [--compare-next [CANDIDATES.json]]"
+      IO.eprintln "       riftbound-replay inspect[-team|-ffa] INPUT.json GAME OUTPUT.json [--explain] [--compare-next [CANDIDATES.json] | --compare-gaps TABLE.json]"
       IO.eprintln "       riftbound-replay disclosures[-team|-ffa] ARCHIVE.json SEAT OUTPUT.json"
       IO.eprintln "       riftbound-replay view[-team|-ffa]-seat ARCHIVE.json SEAT OUTPUT.json"
       return 2

@@ -2064,6 +2064,52 @@ structure ReplayNextComparison where
   needsCandidates? : Option String := none
 deriving ToJson
 
+/-- Independently supplied alternatives for one missing answer. -/
+structure ReplayGapCandidates where
+  /-- The 1-based number of the `unknown` answer in the game. -/
+  answer : Nat
+  /-- Answers to test at this position. -/
+  candidates : List ReplayAnswer
+deriving FromJson
+
+/-- One answer used to test a branch with multiple missing answers. -/
+structure ReplayGapChoice where
+  /-- The index of the missing answer. -/
+  answer : Nat
+  /-- The candidate used at that index. -/
+  candidate : ReplayAnswer
+deriving ToJson
+
+/-- A tested branch, stopped at the supplied input's end, a missing candidate, or an error. -/
+structure ReplayGapBranch where
+  /-- Which alternatives this branch tried, including its failing answer if supplied. -/
+  choices : List ReplayGapChoice
+  /-- The last answer successfully applied and checked. -/
+  checkpoint : Nat
+  /-- Observations newly matched from the initial gap onward. -/
+  checkedObservations : Nat
+  /-- Observations that remain unchecked. -/
+  pendingObservations : Nat
+  /-- Successful answers in this branch that were inferred or ambiguous. -/
+  inexactAnswers? : Option (Array ReplayUncertainAnswer) := none
+  /-- The first missing answer for which this branch needs alternatives. -/
+  needsCandidatesAt? : Option Nat := none
+  /-- The answer or observation error that stopped this branch. -/
+  failure? : Option ReplayInspectionFailure := none
+deriving ToJson
+
+/-- The comparison of independent candidate sets without confirming any branch. -/
+structure ReplayGapComparison where
+  /-- The first missing answer on the verified prefix. -/
+  answer : Nat
+  /-- The last answer supplied for the game, including any unresolved gaps. -/
+  through : Nat
+  /-- The branches that reached an end, a gap, or a failed check. -/
+  branches : List ReplayGapBranch
+  /-- A problem with the supplied candidate table. -/
+  inputError? : Option String := none
+deriving ToJson
+
 /-- The input row and checkpoint at which an independently recorded observation matched. -/
 structure ReplayObservationMatch where
   /-- Zero-based position in the input's `observations` array. -/
@@ -2108,6 +2154,8 @@ structure ReplayInspection where
   matchedObservations : Array ReplayObservationMatch := #[]
   /-- Optional comparison of alternatives at the first missing answer. -/
   nextComparison? : Option ReplayNextComparison := none
+  /-- Optional comparison of combinations across missing answers. -/
+  gapComparison? : Option ReplayGapComparison := none
 
 private def ReplayAnswer.inferenceEvidence : ReplayAnswer → Option String
   | .inferred _ text | .inferredChance _ text | .inferredCardPick _ text | .inferredStandardMove _ text
@@ -2212,6 +2260,59 @@ private def compareNextAnswer (input : GameInputs) (current : ReplayPosition)
       candidates.map (compareCandidate input history pending checkpoint fuel tail), none⟩
   | .error why => ⟨answer, answer + tail.length, supplied, [], some why⟩
 
+private structure ReplayGapProgress where
+  history : List ReplayPosition
+  pending : List ReplayObservation
+  checkpoint : Nat
+  choices : List ReplayGapChoice := []
+  inexact : Array ReplayUncertainAnswer := #[]
+
+private def checkGapCandidates (input : GameInputs) (rows : List ReplayGapCandidates) : Except String Unit := do
+  unless decide ((rows.map (·.answer)).Nodup) do throw "candidate rows must name distinct answers"
+  for row in rows do
+    unless row.answer > 0 do throw "candidate answer numbers start at 1"
+    let some (.unknown _) := input.answers[row.answer - 1]?
+      | throw s!"answer {row.answer} is not a missing answer in this game"
+    if row.candidates.any (fun | .unknown _ => true | _ => false) then
+      throw s!"answer {row.answer} has a candidate that is itself unknown"
+
+private def compareGapAnswers (input : GameInputs) (history : List ReplayPosition)
+    (pending : List ReplayObservation) (checkpoint fuel : Nat) (rows : List ReplayGapCandidates) :
+    ReplayGapComparison :=
+  let first := checkpoint + 1
+  match checkGapCandidates input rows with
+  | .error error => ⟨first, input.answers.size, [], some error⟩
+  | .ok () => ⟨first, input.answers.size,
+      search (input.answers.toList.drop checkpoint) { history, pending, checkpoint }, none⟩
+where
+  finish (progress : ReplayGapProgress) (needs : Option Nat := none)
+      (failure : Option ReplayInspectionFailure := none) : ReplayGapBranch :=
+    { choices := progress.choices.reverse, checkpoint := progress.checkpoint,
+      checkedObservations := pending.length - progress.pending.length, pendingObservations := progress.pending.length,
+      inexactAnswers? := if progress.inexact.isEmpty then none else some progress.inexact,
+      needsCandidatesAt? := needs, failure? := failure }
+  search (remaining : List ReplayAnswer) (progress : ReplayGapProgress) : List ReplayGapBranch :=
+    match remaining with
+    | [] => [finish progress]
+    | answer :: tail =>
+      let index := progress.checkpoint + 1
+      let proceed (candidate : ReplayAnswer) (fromGap : Bool) :=
+        let current := if fromGap then
+          { progress with choices := ⟨index, candidate⟩ :: progress.choices } else progress
+        match inspectAnswer input current.history current.pending index fuel candidate with
+        | .error error => [finish current (failure := some error)]
+        | .ok (next, waiting) =>
+          let inexact := if next.answerExact then current.inexact else
+            current.inexact.push ⟨index, candidate.inferenceEvidence⟩
+          search tail { current with
+            history := next :: current.history, pending := waiting, checkpoint := index, inexact }
+      match answer with
+      | .unknown _ =>
+        match (rows.find? (·.answer == index)).map (·.candidates) with
+        | some (first :: more) => (first :: more).flatMap (proceed · true)
+        | _ => [finish progress (needs := some index)]
+      | answer => proceed answer false
+
 private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat) (captureFailure : Bool) :
     Except String (ReplayInspection × List ReplayPosition × List ReplayObservation) := do
@@ -2260,18 +2361,30 @@ private def inspectPrefix (input : GameInputs) (db : CardDB) (config : GameConfi
 
 /-- Run the recorded prefix without inventing a choice for an unknown answer. -/
 def GameInputs.inspect (input : GameInputs) (db : CardDB) (config : GameConfig)
-    (fuel : Nat := 100) (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none) :
+    (fuel : Nat := 100) (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none)
+    (compareGaps : Option (List ReplayGapCandidates) := none) :
     Except String ReplayInspection := do
   let (inspection, history, pending) ← inspectPrefix input db config fuel captureFailure
   let comparison := compareNext.filter (fun _ => inspection.missing.isSome) |>.map
     (compareNextAnswer input inspection.position history pending inspection.checkpoint fuel)
-  return { inspection with nextComparison? := comparison }
+  let gaps := compareGaps.filter (fun _ => inspection.missing.isSome) |>.map
+    (compareGapAnswers input history pending inspection.checkpoint fuel)
+  return { inspection with nextComparison? := comparison, gapComparison? := gaps }
 
 /-- A hypothetical comparison changes only its own report, including on an inspection failure. -/
 theorem GameInputs.inspect_comparison_erase (input : GameInputs) (db : CardDB) (config : GameConfig)
     (fuel : Nat) (captureFailure : Bool) (compareNext : Option ReplayNextCandidates) :
     (input.inspect db config fuel captureFailure compareNext).map
       (fun inspection => { inspection with nextComparison? := none }) =
+    input.inspect db config fuel captureFailure := by
+  unfold GameInputs.inspect
+  cases inspectPrefix input db config fuel captureFailure <;> rfl
+
+/-- Comparing several gaps changes only the hypothetical branch report. -/
+theorem GameInputs.inspect_gap_comparison_erase (input : GameInputs) (db : CardDB) (config : GameConfig)
+    (fuel : Nat) (captureFailure : Bool) (compareGaps : Option (List ReplayGapCandidates)) :
+    (input.inspect db config fuel captureFailure (compareGaps := compareGaps)).map
+      (fun inspection => { inspection with gapComparison? := none }) =
     input.inspect db config fuel captureFailure := by
   unfold GameInputs.inspect
   cases inspectPrefix input db config fuel captureFailure <;> rfl
@@ -2520,9 +2633,10 @@ private def requireFinishedFreeForAll (summary : ReplayGameResult) : Except Stri
 
 /-- Inspect the supplied answers of a Skirmish or War game. -/
 def FreeForAllInputs.inspect (input : FreeForAllInputs) (db : CardDB := RiftboundCards.db)
-    (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none) :
+    (captureFailure : Bool := false) (compareNext : Option ReplayNextCandidates := none)
+    (compareGaps : Option (List ReplayGapCandidates) := none) :
     Except String ReplayInspection :=
-  (do input.game.inspect db (← freeForAllConfig input.mode) input.fuel captureFailure compareNext).mapError
+  (do input.game.inspect db (← freeForAllConfig input.mode) input.fuel captureFailure compareNext compareGaps).mapError
     (fun error => s!"game 1: {error}")
 
 /-- Play a complete Skirmish or War game and retain its inputs, outcome and checkpoints. -/

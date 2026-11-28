@@ -181,6 +181,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 `nextComparison.through` は比較に使った記録の末尾で、各候補の `checkpoint` は一致した最後の手番号。その候補で進めなかった手と理由は `failure` に、適用した推定や複数の合法手に当てはまった入力は `inexactAnswers` に出る。後続の記録に内部オブジェクトIDが入っていると、候補によってIDが変わって照合が止まる場合がある。候補が一つに絞れても、その操作が直接観測されたことにはならず、入力の `unknown` もそのまま残る。
 
+欠落が複数ある場合は `--compare-gaps TABLE.json` を使う。表は `answer` と `candidates` を持つ行の配列で、`answer` には対象ゲームの `unknown` の手番号を1始まりで、`candidates` には `answers` と同じ形式の候補を入れる。候補を組み合わせて最後の記録まで照合し、後続の手や観測が食い違った組み合わせはそこで止まる。候補がない欠落に達した場合は `needsCandidatesAt` に手番号が出る。`gapComparison.branches` の各項目で、試した組み合わせと結果を確認できる。表で手番号が重複している場合や、欠落以外の手に候補を指定した場合は `gapComparison.inputError` に出る。
+
 元ログから転記した手で照合が止まる場合は、出力ファイル名の後ろに `--explain` を付ける。最後に照合できた地点の盤面と候補を出力し、`failure` に止まった手番号（`answer`）、理由（`message`）、種類（`kind`）を追加する。手を適用できなければ `kind` は `"answer"`、適用した結果が観測と食い違えば `"observation"`。観測の範囲がある場合、手番号は不一致が確定した地点を示す。障害より前の盤面を調べるための出力なので、`exactPrefix` が `true` でも対局全体の確認には `record` と `verify` が必要になる。ゲームの設定、初期状態の観測、先行ゲームを照合できない場合は、通常どおりエラーで終了する。
 
 #### 映像や対戦ログで確認した情報を照合する

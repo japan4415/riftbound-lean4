@@ -55,7 +55,7 @@ def start(live: Lean, setup: dict) -> dict:
 
 def inspect_game(folder: Path, command: Callable[..., str], inputs: dict, game: int,
                  suffix: str = "", error: str | None = None, *, explain: bool = False,
-                 compare: bool = False, candidates: Path | None = None) -> dict:
+                 compare: bool = False, candidates: Path | None = None, gaps: Path | None = None) -> dict:
     source = folder / f"inspect{suffix}-input.json"
     output = folder / f"inspect{suffix}-result.json"
     source.write_text(json.dumps(inputs), encoding="utf-8")
@@ -64,6 +64,8 @@ def inspect_game(folder: Path, command: Callable[..., str], inputs: dict, game: 
         flags.append("--compare-next")
     if candidates is not None:
         flags.append(str(candidates))
+    if gaps is not None:
+        flags.extend(["--compare-gaps", str(gaps)])
     command("inspect" + suffix, source, str(game), output, *flags, error=error)
     return {} if error is not None else json.loads(output.read_bytes())
 
@@ -1033,6 +1035,79 @@ def check_missing_answer_comparison(folder: Path, command: Callable[..., str], a
     assert supplied.read_bytes() == original
 
 
+def check_gap_comparison(folder: Path, command: Callable[..., str], archive: dict,
+                         steps: list[dict], looked: int, revealed: int) -> None:
+    source = deepcopy(archive["input"])
+    game = source["games"][0]
+    answers = game["answers"][:4]
+    gap = {"unknown": {"description": "order briefly out of frame"}}
+    catalog = steps[0]["state"]["new"]
+    rows, facts = [], []
+    for number, seat in ((1, 0), (3, 1)):
+        original = answers[number - 1]
+        changed = deepcopy(original)
+        order = changed["observed"]["action"]["kind"]["arrange"]["order"]
+        first = catalog[str(order[0]["n"])]["card"]
+        other = next(i for i, obj in enumerate(order) if catalog[str(obj["n"])]["card"] != first)
+        order[0], order[other] = order[other], order[0]
+        rows.append({"answer": number, "candidates": [changed, original]})
+        deck = steps[4]["state"]["zones"][f"p{seat}.mainDeck"]
+        facts.append({"recordedDeckOrder": {"zone": {"player": {"p": {"n": seat}, "k": "mainDeck"}},
+                      "cards": [{"code": catalog[str(obj)]["card"]} for obj in deck], "offset": None}})
+        answers[number - 1] = gap
+    game["answers"] = answers
+    game["observations"] = [{"checkpoint": 4, "facts": facts}]
+    table = folder / "gap-candidates.json"
+
+    def compare(record, candidates):
+        table.write_text(json.dumps(candidates), encoding="utf-8")
+        ordinary = inspect_game(folder, command, record, 1)
+        compared = inspect_game(folder, command, record, 1, explain=True, gaps=table)
+        comparison = compared.pop("gapComparison")
+        assert compared == ordinary
+        return comparison
+
+    compared = compare(source, list(reversed(rows)))
+    assert compared["answer"] == 1 and compared["through"] == 4 and len(compared["branches"]) == 4
+    for branch in compared["branches"]:
+        assert [choice["answer"] for choice in branch["choices"]] == [1, 3]
+    [matched] = [branch for branch in compared["branches"] if "failure" not in branch]
+    assert [choice["candidate"] for choice in matched["choices"]] == [row["candidates"][1] for row in rows]
+    assert matched["checkpoint"] == 4 and matched["checkedObservations"] == 1
+    rejected = [branch for branch in compared["branches"] if "failure" in branch]
+    assert all(branch["checkpoint"] == 3 and branch["failure"]["answer"] == 4 and
+               branch["failure"]["kind"] == "observation" for branch in rejected)
+    waiting = compare(source, rows[:1])["branches"]
+    assert len(waiting) == 2 and all(branch["needsCandidatesAt"] == 3 and branch["checkpoint"] == 2
+                                    for branch in waiting)
+    bad = compare(source, [rows[0], rows[0]])
+    assert not bad["branches"] and "distinct answers" in bad["inputError"]
+    bad = compare(source, [rows[0], {**rows[1], "answer": 2}])
+    assert not bad["branches"] and "answer 2 is not a missing answer" in bad["inputError"]
+
+    source = deepcopy(archive["input"])
+    game = source["games"][0]
+    yes = game["answers"][looked]
+    no = deepcopy(yes)
+    no["observed"]["action"]["kind"]["decide"]["yes"] = False
+    order = game["answers"][revealed]
+    game["answers"][looked] = game["answers"][revealed] = gap
+    branches = compare(source, [{"answer": looked + 1, "candidates": [yes, no]},
+                                {"answer": revealed + 1, "candidates": [order]}])["branches"]
+    kept, pruned = branches
+    assert kept["checkpoint"] == len(game["answers"]) and len(kept["choices"]) == 2 and "failure" not in kept
+    assert pruned["failure"]["answer"] == revealed and len(pruned["choices"]) == 1
+    for choice in kept["choices"]:
+        game["answers"][choice["answer"] - 1] = {"inferred": {
+            "action": choice["candidate"]["observed"]["action"], "evidence": "candidate follows the visible sequence"}}
+    inferred_source = folder / "gap-inferred-input.json"
+    inferred_archive = folder / "gap-inferred-archive.json"
+    inferred_source.write_text(json.dumps(source), encoding="utf-8")
+    result = json.loads(command("record", inferred_source, inferred_archive))
+    assert not result["exact"] and json.loads(command("verify", inferred_archive)) == result
+    assert json.loads(inferred_archive.read_bytes())["games"][0]["checkpoints"] == archive["games"][0]["checkpoints"]
+
+
 def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: dict) -> None:
     for label, (archive, suffix, live_row) in fixtures.items():
         path = folder / f"judge-{label}-private-rewind-archive.json"
@@ -1064,6 +1139,7 @@ def check_private_rewinds(folder: Path, command: Callable[..., str], fixtures: d
             assert published and published <= inspected
             check_disclosure_observations(folder, command, archive, steps, looked, revealed)
             check_missing_answer_comparison(folder, command, archive, steps, looked, revealed)
+            check_gap_comparison(folder, command, archive, steps, looked, revealed)
             rewind = p1[live_row["i"]]
             assert rewind["judgeRewind"] < rewind["i"]
             assert all(slot is None for slot in rewind["state"]["zones"]["p0.hand"])
