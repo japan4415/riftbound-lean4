@@ -1637,38 +1637,74 @@ def check_deck_order_observations(folder: Path, command: Callable[..., str], sav
 
 def check_atlas_observations(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
     steps = view["games"][0]["steps"]
-    scored = next(row for row in steps if any(row["state"]["points"]))
+    scored = next(row for row in steps if any(row["state"]["points"]) and row["state"]["active"] is not None
+                  and any(ids for zone, ids in row["state"]["zones"].items() if zone.endswith(".trash")))
     checkpoint, state = scored["i"], scored["state"]
-    known = {obj: value["card"] for row in steps[:checkpoint + 1]
+    known = {obj: value for row in steps[:checkpoint + 1]
              for obj, value in row["state"]["new"].items()}
+
+    def source_zone(seat, zone):
+        return [{"id": str(obj), "cardCode": known[str(obj)]["card"], "exhausted": obj in state["exhausted"]}
+                for obj in state["zones"].get(f"p{seat}.{zone}", [])]
+
     original = []
     for seat, points in enumerate(state["points"]):
-        hand = [{"id": str(obj), "cardCode": known[str(obj)]}
-                for obj in state["zones"].get(f"p{seat}.hand", [])]
-        original.append({"seat": 1 - seat, "board": {"score": points, "hand": hand}})
-    raw = {"format": "riftatlas-replay", "root": {"r": 0},
-           "nodes": [["o", [["frames", [None, {"state": {"players": original}}]]]]]}
+        base, runes = [], []
+        for card in source_zone(seat, "base"):
+            (base if known[card["id"]]["rune"] is None else runes).append(card)
+        original.append({"seat": 1 - seat, "id": f"seat-{seat}", "board": {
+            "score": points, "legendXp": state["xp"][seat], "hand": source_zone(seat, "hand"),
+            "base": base, "trash": source_zone(seat, "trash"), "runeArea": runes}})
+    assert original[0]["board"]["runeArea"]
+    middle = {"phase": "in_game", "activeTurnPlayerId": f"seat-{state['active']}", "players": original}
+    final = view["games"][1]["steps"][-1]
+    [winning_seat] = final["state"]["result"]["won"]
+    winners = [f"seat-{winning_seat}"]
+    ending = {"players": [{"seat": 1 - seat, "id": f"seat-{seat}"} for seat in range(2)],
+              "gameOutcome": {"winnerPlayerIds": winners}}
     atlas = folder / "atlas-synthetic.json"
     alignment = folder / "atlas-alignment.json"
-    alignment.write_text(json.dumps({
-        "seats": [{"source": 1, "target": 0}, {"source": 0, "target": 1}],
-        "frames": [{"frame": 1, "checkpoint": checkpoint}],
-    }), encoding="utf-8")
     source, archive = folder / "atlas-input.json", folder / "atlas-archive.json"
     inputs = deepcopy(saved["input"])
 
-    def write_input() -> None:
+    def import_frame(snapshot, checkpoint, game):
+        raw = {"format": "riftatlas-replay", "root": {"r": 0},
+               "nodes": [["o", [["frames", [None, {"state": snapshot}]]]]]}
         atlas.write_text(json.dumps(raw), encoding="utf-8")
+        alignment.write_text(json.dumps({
+            "seats": [{"source": 1, "target": 0}, {"source": 0, "target": 1}],
+            "frames": [{"frame": 1, "checkpoint": checkpoint}],
+        }), encoding="utf-8")
         imported = json.loads(subprocess.check_output(
             [sys.executable, "-B", ROOT / "scripts/audit_atlas_replay.py",
              atlas, "--observations", alignment]))
-        inputs["games"][0].update(imported)
+        inputs["games"][game].update(imported)
+
+    def write_input() -> None:
+        import_frame(middle, checkpoint, 0)
+        import_frame(ending, final["i"], 1)
         source.write_text(json.dumps(inputs), encoding="utf-8")
 
     write_input()
     assert json.loads(command("record", source, archive)) == saved["summary"]
     assert json.loads(command("verify", archive)) == saved["summary"]
-    assert json.loads(archive.read_bytes())["games"][0]["checkpoints"] == saved["games"][0]["checkpoints"]
+    imported = json.loads(archive.read_bytes())
+    assert [game["checkpoints"] for game in imported["games"]] == [game["checkpoints"] for game in saved["games"]]
+    assert {next(iter(fact)) for fact in inputs["games"][0]["observations"][0]["facts"]} >= {
+        "score", "xp", "active", "zoneContains", "runeStates", "zoneCount"}
+
+    first_rune = original[0]["board"]["runeArea"][0]
+    first_rune["exhausted"] = not first_rune["exhausted"]
+    write_input()
+    failed = inspect_game(folder, command, inputs, 1, explain=True)["failure"]
+    assert failed["observation"] == 0 and 'observation ("RiftAtlas frame 1"): seat 0 Runes at Base' in failed["message"]
+    first_rune["exhausted"] = not first_rune["exhausted"]
+
+    ending["gameOutcome"]["winnerPlayerIds"] = [f"seat-{1 - winning_seat}"]
+    write_input()
+    failed = inspect_game(folder, command, inputs, 2, explain=True)["failure"]
+    assert failed["observation"] == 0 and 'observation ("RiftAtlas frame 1"): game result' in failed["message"]
+    ending["gameOutcome"]["winnerPlayerIds"] = winners
 
     original[0]["board"]["score"] += 1
     write_input()

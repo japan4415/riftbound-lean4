@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import re
 from pathlib import Path
@@ -11,6 +12,8 @@ from pathlib import Path
 CARD_CODE = re.compile(r"[A-Za-z][A-Za-z0-9]{1,7}-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 DECK_LIST_FIELDS = ("deck", "submittedDeck", "registeredDeck")
 OPENING_ZONES = {"hand": "hand", "mainDeck": "deck", "runeDeck": "runeDeck"}
+PUBLIC_ZONES = ("base", "trash")
+LOGICAL_CARDS = Path(__file__).resolve().parents[1] / "data/cards/logical.json"
 
 
 class ReplayGraph:
@@ -189,7 +192,43 @@ def source_seats(anchors: dict) -> dict[int, int]:
     return result
 
 
-def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int]) -> list[dict]:
+def observation_card_catalog() -> tuple[dict[str, str], set[str]]:
+    """Use the same logical IDs as the verifier and omit ambiguous printing aliases."""
+    aliases: dict[str, set[str]] = {}
+    runes = set()
+    cards = json.loads(LOGICAL_CARDS.read_text(encoding="utf-8"))["cards"]
+    for card in cards:
+        logical = card["cardId"]
+        if "rune" in card["types"]:
+            runes.add(logical)
+        printings = {code.split("/", 1)[0] for code in card["printings"]}
+        for code in printings | {logical} | set(card["printings"]):
+            aliases.setdefault(code, set()).add(logical)
+    return {code: next(iter(ids)) for code, ids in aliases.items() if len(ids) == 1}, runes
+
+
+def public_cards(graph: ReplayGraph, entries: list, codes: dict[str, str]) -> list[tuple[str, dict]]:
+    """Read only independently identified, visible card faces from a public zone."""
+    cards = [graph.object(entry) or {} for entry in entries]
+    ids = Counter(card["id"] for card in cards if isinstance(card.get("id"), str))
+    found = []
+    for card in cards:
+        identity, code = card.get("id"), card.get("cardCode")
+        if (isinstance(identity, str) and identity and not identity.startswith("__") and ids[identity] == 1
+                and card.get("hidden", False) is False and isinstance(code, str) and code in codes):
+            found.append((codes[code], card))
+    return found
+
+
+def mapped_player_ids(players: dict[int, dict], seats: dict[int, int]) -> dict[str, int]:
+    identities = Counter(player["id"] for player in players.values() if isinstance(player.get("id"), str))
+    return {player["id"]: seats[seat] for seat, player in players.items()
+            if seat in seats and isinstance(player.get("id"), str) and player["id"]
+            and identities[player["id"]] == 1}
+
+
+def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int],
+                codes: dict[str, str], rune_ids: set[str]) -> list[dict]:
     players = seat_players(graph, state)
     if seats.keys() - players.keys():
         raise ValueError("a mapped source seat is absent from the selected state")
@@ -200,10 +239,33 @@ def frame_facts(graph: ReplayGraph, state: dict, seats: dict[int, int]) -> list[
         score = board.get("score")
         if len(players) == len(seats) == 2 and natural(score):
             facts.append({"score": {"seat": seat, "points": score}})
+        xp = board.get("legendXp")
+        if natural(xp):
+            facts.append({"xp": {"seat": seat, "amount": xp}})
         for name, key in OPENING_ZONES.items():
             count = known_zone_count(graph, board.get(key))
             if count is not None:
                 facts.append({"zoneCount": {"zone": {"player": {"p": seat, "k": name}}, "count": count}})
+        for zone in PUBLIC_ZONES:
+            seen = public_cards(graph, zone_entries(graph, board.get(zone)) or [], codes)
+            if seen:
+                facts.append({"zoneContains": {"zone": {"player": {"p": seat, "k": zone}},
+                                               "cards": [{"code": code} for code, _ in seen]}})
+        entries = zone_entries(graph, board.get("runeArea")) or []
+        runes = public_cards(graph, entries, codes)
+        if runes and len(runes) == len(entries) and all(
+                code in rune_ids and type(rune.get("exhausted")) is bool for code, rune in runes):
+            facts.append({"runeStates": {"seat": seat, "runes": [
+                {"card": {"code": code}, "exhausted": rune["exhausted"]} for code, rune in runes]}})
+    identities = mapped_player_ids(players, seats)
+    active = state.get("activeTurnPlayerId")
+    if state.get("phase") == "in_game" and isinstance(active, str) and active in identities:
+        facts.append({"active": {"seat": {"n": identities[active]}}})
+    outcome = graph.object(state.get("gameOutcome")) or {}
+    winners = graph.array(outcome.get("winnerPlayerIds"))
+    if (winners and all(isinstance(winner, str) and winner in identities for winner in winners)
+            and len(set(winners)) == len(winners)):
+        facts.append({"result": {"result": {"won": {"winners": [{"n": identities[winner]} for winner in winners]}}}})
     return facts
 
 
@@ -216,6 +278,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
     pairs = anchors.get("frames")
     if not isinstance(pairs, list) or not pairs:
         raise ValueError("the alignment needs at least one source frame")
+    codes, rune_ids = observation_card_catalog()
     observations = []
     used_frames = set()
     for pair in pairs:
@@ -234,7 +297,7 @@ def extract_observations(raw: object, anchors: object) -> dict:
         if state is None:
             raise ValueError(f"source frame {index} has no state")
         try:
-            facts = frame_facts(graph, state, seats)
+            facts = frame_facts(graph, state, seats, codes, rune_ids)
         except ValueError as error:
             raise ValueError(f"source frame {index}: {error}") from error
         if not facts:

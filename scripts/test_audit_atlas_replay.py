@@ -122,6 +122,52 @@ class AtlasReplayAuditTest(unittest.TestCase):
             with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(ValueError, diagnostic):
                 extract_observations(replay, bad)
 
+    def test_observations_retain_only_confirmed_public_faces_and_player_ids(self):
+        rune = {"id": "r1", "cardCode": "OGN-042", "exhausted": False}
+        state = {"phase": "in_game", "activeTurnPlayerId": "left", "gameOutcome": {"winnerPlayerIds": ["left"]},
+                 "players": [
+                     {"seat": 4, "id": "left", "board": {
+                         "score": 5, "legendXp": 0,
+                         "base": [{"id": "unit", "cardCode": "UNL-220"}, {"id": "copy", "cardCode": "OGN-013"},
+                                  {"id": "hidden", "cardCode": "OGN-001", "hidden": True},
+                                  {"id": "ambiguous", "cardCode": "OGN-001"},
+                                  {"id": "ambiguous", "cardCode": "OGN-013"},
+                                  {"id": "foreign", "cardCode": "MISSING-001"}],
+                         "trash": {"id": "discarded", "cardCode": "OGN-001"},
+                         "runeArea": [rune, {**rune, "id": "r2", "exhausted": True}],
+                     }},
+                     {"seat": 7, "id": "right", "board": {
+                         "score": 2, "legendXp": False, "base": [], "trash": ["__hidden_zone__"],
+                         "runeArea": [rune, {"id": "unknown-readiness", "cardCode": "OGN-042"}],
+                     }},
+                 ]}
+        replay = {"format": "riftatlas-replay", "nodes": [["o", [["frames", [{"state": state}]]]]],
+                  "root": {"r": 0}}
+        anchors = {"seats": [{"source": 4, "target": 1}, {"source": 7, "target": 0}],
+                   "frames": [{"frame": 0, "checkpoint": 8}]}
+        facts = extract_observations(replay, anchors)["observations"][0]["facts"]
+        self.assertEqual(facts, [
+            {"score": {"seat": {"n": 1}, "points": 5}},
+            {"xp": {"seat": {"n": 1}, "amount": 0}},
+            {"zoneContains": {"zone": {"player": {"p": {"n": 1}, "k": "base"}},
+                              "cards": [{"code": "OGN-013"}, {"code": "OGN-013"}]}},
+            {"zoneContains": {"zone": {"player": {"p": {"n": 1}, "k": "trash"}}, "cards": [{"code": "OGN-001"}]}},
+            {"runeStates": {"seat": {"n": 1}, "runes": [
+                {"card": {"code": "OGN-042"}, "exhausted": False},
+                {"card": {"code": "OGN-042"}, "exhausted": True},
+            ]}},
+            {"score": {"seat": {"n": 0}, "points": 2}},
+            {"active": {"seat": {"n": 1}}},
+            {"result": {"result": {"won": {"winners": [{"n": 1}]}}}},
+        ])
+        state["players"][1]["id"] = "left"
+        self.assertEqual(extract_observations(replay, anchors)["observations"][0]["facts"], facts[:-2])
+        state["players"][1]["id"] = "right"
+        for winners in ([], ["left", "left"], ["outside"]):
+            with self.subTest(winners=winners):
+                state["gameOutcome"] = {"winnerPlayerIds": winners}
+                self.assertEqual(extract_observations(replay, anchors)["observations"][0]["facts"], facts[:-1])
+
 
 if __name__ == "__main__":
     unittest.main()
