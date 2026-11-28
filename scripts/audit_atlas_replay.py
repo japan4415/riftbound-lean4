@@ -166,11 +166,125 @@ def audit_timeline(graph: ReplayGraph) -> dict:
             "transitions": transitions, "unresolved": unresolved}
 
 
+def apply_manual_restorations(graph: ReplayGraph, timeline: dict, anchors: object) -> dict:
+    if timeline["unresolved"] is not None:
+        raise ValueError("resolve the source Rewind and Forward history before applying manual restorations")
+    requests = anchors.get("restorations") if isinstance(anchors, dict) else None
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one manual restoration")
+    frames = graph.frames()
+    keys = TimelineKeys(graph)
+    retained = set(timeline["retainedFrames"])
+    removed, reports, discarded_logs = set(), [], {}
+    allowed = ("move_card", "toggle_exhausted", "create_token", "move_cards_to_trash_batch",
+               "adjust_card_counter", "clear_card_counter")
+    public_zones = {"base", *ATLAS_BATTLEFIELD_ZONES}
+    for row in requests:
+        first, last = (row.get("firstFrame"), row.get("lastFrame")) if isinstance(row, dict) else (None, None)
+        if not all(natural(index) for index in (first, last)) or not 0 < first < last < len(frames):
+            raise ValueError("each manual restoration needs firstFrame and lastFrame and a preceding frame")
+        span = set(range(first, last + 1))
+        if not (span | {first - 1}) <= retained or removed & (span | {first - 1}):
+            raise ValueError("a manual restoration needs disjoint, retained frames and a retained starting snapshot")
+        label = f"RiftAtlas manual restoration at frames {first}–{last}"
+        start = frame_state(graph, frames, first - 1)
+        actor = start.get("activeTurnPlayerId")
+        players = seat_players(graph, start)
+        owners = [seat for seat, player in players.items() if player.get("id") == actor]
+        first_move = graph.object(frames[first]) or {}
+        if (not isinstance(actor, str) or len(owners) != 1 or start.get("phase") != "in_game"
+                or start.get("activeTurnStep") != "main" or graph.array(start.get("chainEntries")) != []
+                or first_move.get("actionType") != "move_card"):
+            raise ValueError(f"{label}: start with a recorded Move during the actor's Main and an empty Chain")
+        [owner] = owners
+
+        def stable_state(state: dict) -> int:
+            return keys.key({name: value for name, value in state.items() if name not in ("players", "log", "updatedAt")})
+
+        def stable_player(player: dict) -> int:
+            board = graph.object(player.get("board")) or {}
+            hidden = {zone: {identity: card for identity, card in source_zone(graph, board, zone, label).items()
+                             if card.get("hidden") is True} for zone in public_zones}
+            return keys.key([{**player, "board": {zone: value for zone, value in board.items() if zone not in public_zones}},
+                             hidden])
+
+        def normalized_board(player: dict) -> int:
+            board = graph.object(player.get("board")) or {}
+            return keys.key({**board, "base": source_zone(graph, board, "base", label)})
+
+        def read_log(state: dict) -> dict[str, dict]:
+            log = graph.array(state.get("log"))
+            entries = [graph.object(ref) or {} for ref in log or []]
+            if log is None or any(not isinstance(entry.get("id"), str) or not entry["id"] for entry in entries):
+                raise ValueError(f"{label}: the restoration needs identified log entries")
+            result = {entry["id"]: entry for entry in entries}
+            if len(result) != len(entries):
+                raise ValueError(f"{label}: the restoration log repeats an entry")
+            return result
+
+        known_log = read_log(start)
+        locked_state, locked_player = stable_state(start), stable_player(players[owner])
+        new_logs = set()
+        for index in range(first, last + 1):
+            frame = graph.object(frames[index]) or {}
+            action = frame.get("actionType")
+            author = frame.get("actorPlayerId", actor if action in ("adjust_card_counter", "clear_card_counter") else None)
+            if action not in allowed or author != actor:
+                raise ValueError(f"{label}: frame {index} is not a supported Board operation by the same actor")
+            state = frame_state(graph, frames, index)
+            later = seat_players(graph, state)
+            if (stable_state(state) != locked_state or later.keys() != players.keys()
+                    or stable_player(later[owner]) != locked_player
+                    or any(keys.key(later[seat]) != keys.key(player) for seat, player in players.items() if seat != owner)):
+                raise ValueError(f"{label}: frame {index} changes something outside the actor's public Board")
+            log = read_log(state)
+            for identity, entry in log.items():
+                if identity in known_log:
+                    if keys.key(entry) != keys.key(known_log[identity]):
+                        raise ValueError(f"{label}: an existing log entry changed")
+                else:
+                    kind = "trash" if action == "move_cards_to_trash_batch" else "board"
+                    if entry.get("actionKind") != kind or entry.get("authorPlayerId") != actor:
+                        raise ValueError(f"{label}: the restoration contains an unrelated log entry")
+                    new_logs.add(identity)
+                    known_log[identity] = entry
+                    if identity in discarded_logs:
+                        raise ValueError(f"{label}: two restorations introduce the same log identity")
+                    discarded_logs[identity] = keys.key(entry)
+        if normalized_board(later[owner]) != normalized_board(players[owner]):
+            raise ValueError(f"{label}: the ending Board must restore the same occupants and state")
+        if not new_logs:
+            raise ValueError(f"{label}: the restoration must identify the abandoned log entries")
+        removed.update(span)
+        reports.append({"firstFrame": first, "lastFrame": last, "restoredFrame": first - 1, "discardedLogIds": sorted(new_logs)})
+    if any(report["restoredFrame"] in removed for report in reports):
+        raise ValueError("a manual restoration cannot discard the starting snapshot of another")
+    for index in retained - removed:
+        state = frame_state(graph, frames, index)
+        for ref in graph.array(state.get("log")) or []:
+            entry = graph.object(ref) or {}
+            identity = entry.get("id")
+            if isinstance(identity, str) and identity in discarded_logs and keys.key(entry) != discarded_logs[identity]:
+                raise ValueError(f"retained frame {index} reuses a discarded log identity")
+    return {**timeline, "retainedFrames": [index for index in timeline["retainedFrames"] if index not in removed],
+            "discardedFrames": sorted(removed | set(timeline["discardedFrames"])), "manualRestorations": reports}
+
+
 def retained_replay(graph: ReplayGraph, timeline: dict) -> dict:
     if (missing := timeline["unresolved"]) is not None:
         raise ValueError(f"timeline frame {missing['sourceFrame']} has no uniquely supported restoration")
     frames = graph.frames()
     kept = [frames[index] for index in timeline["retainedFrames"]]
+    discarded_logs = {identity for report in timeline.get("manualRestorations", []) for identity in report["discardedLogIds"]}
+    if discarded_logs:
+        for offset, ref in enumerate(kept):
+            frame = graph.object(ref) or {}
+            state = graph.object(frame.get("state")) or {}
+            log = graph.array(state.get("log"))
+            if log is not None:
+                visible = [row for row in log if (graph.object(row) or {}).get("id") not in discarded_logs]
+                if len(log) != len(visible):
+                    kept[offset] = {**frame, "state": {**state, "log": visible}}
     if graph.nodes is None:
         return {"format": "riftatlas-replay", "version": graph.version, "replay": {**graph.root, "frames": kept}}
 
@@ -1933,7 +2047,11 @@ def main() -> None:
                          help="extract a single Standard Move or Units traveling together")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
+    parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
+                        help="validate aligned manual Board restorations with --timeline or --retained-replay")
     args = parser.parse_args()
+    if args.manual_restorations is not None and not (args.timeline or args.retained_replay):
+        parser.error("--manual-restorations requires --timeline or --retained-replay")
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
         if args.observations is not None:
@@ -1960,6 +2078,9 @@ def main() -> None:
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)
+            if args.manual_restorations is not None:
+                anchors = json.loads(args.manual_restorations.read_text(encoding="utf-8"))
+                timeline = apply_manual_restorations(graph, timeline, anchors)
             report = retained_replay(graph, timeline) if args.retained_replay else timeline
         else:
             report = audit(raw)

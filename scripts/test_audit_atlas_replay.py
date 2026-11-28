@@ -2,12 +2,84 @@ import unittest
 from copy import deepcopy
 
 from audit_atlas_replay import (
-    ReplayGraph, audit, audit_timeline, extract_hides, extract_mulligan_answers, extract_observations,
+    ReplayGraph, apply_manual_restorations, audit, audit_timeline, extract_hides, extract_mulligan_answers, extract_observations,
     extract_paid_spells, extract_paid_units, extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
 
 
 class AtlasReplayAuditTest(unittest.TestCase):
+    def test_manual_restoration_removes_only_the_abandoned_frames_and_logs(self):
+        first = {"id": "first", "exhausted": False}
+        second = {"id": "second", "exhausted": False}
+        initial = {"base": [first, second], "battlefieldA": [], "hand": [], "score": 3, "trash": []}
+        moved = {**initial, "base": [second], "battlefieldA": [{**first, "exhausted": True}]}
+        restored = {**initial, "base": [second, first]}
+
+        def entry(identity, kind):
+            return {"id": identity, "actionKind": kind, "authorPlayerId": "actor"}
+
+        turn = entry("earlier", "turn")
+        out = entry("temporary", "board")
+        undo = entry("return", "board")
+        done = entry("retained", "resource")
+
+        def frame(index, action, board, log):
+            return {"index": index, "actionType": action, "actorPlayerId": "actor", "state": {
+                "players": [{"id": "actor", "seat": 0, "board": board},
+                            {"id": "opponent", "seat": 1, "board": {"score": 4}}],
+                "log": log, "phase": "in_game", "activeTurnStep": "main", "activeTurnPlayerId": "actor",
+                "turnNumber": 7, "chainEntries": [], "updatedAt": index,
+            }}
+
+        frames = [
+            frame(0, "earlier", initial, [turn]), frame(1, "move_card", moved, [out, turn]),
+            frame(2, "move_card", restored, [undo, out, turn]),
+            frame(3, "payment_batch", restored, [done, undo, out, turn]),
+        ]
+        anchors = {"restorations": [{"firstFrame": 1, "lastFrame": 2}]}
+        nodes = []
+
+        def pack(value):
+            if isinstance(value, dict):
+                node = ["o", [[key, pack(item)] for key, item in value.items()]]
+            elif isinstance(value, list):
+                node = ["a", [pack(item) for item in value]]
+            else:
+                return value
+            nodes.append(node)
+            return {"r": len(nodes) - 1}
+
+        plain = ReplayGraph({"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}})
+        packed = ReplayGraph({"format": "riftatlas-replay", "version": 2, "nodes": nodes, "root": pack({"frames": frames})})
+        for source in (plain, packed):
+            report = apply_manual_restorations(source, audit_timeline(source), anchors)
+            self.assertEqual(report["retainedFrames"], [0, 3])
+            self.assertEqual(report["discardedFrames"], [1, 2])
+            self.assertEqual(report["manualRestorations"], [
+                {"firstFrame": 1, "lastFrame": 2, "restoredFrame": 0, "discardedLogIds": ["return", "temporary"]}])
+            projected = ReplayGraph(retained_replay(source, report))
+            first_frame, last_frame = (projected.object(ref) for ref in projected.frames())
+            self.assertEqual((first_frame["index"], last_frame["index"]), (0, 3))
+            state = projected.object(last_frame["state"])
+            self.assertEqual([projected.object(ref)["id"] for ref in projected.array(state["log"])], ["retained", "earlier"])
+        self.assertEqual([item["id"] for item in frames[-1]["state"]["log"]], ["retained", "return", "temporary", "earlier"])
+
+        moved["hand"] = [{"id": "unobserved"}]
+        with self.assertRaisesRegex(ValueError, "outside the actor's public Board"):
+            apply_manual_restorations(plain, audit_timeline(plain), anchors)
+        moved["hand"] = []
+        moved["battlefieldA"][0]["hidden"] = True
+        with self.assertRaisesRegex(ValueError, "outside the actor's public Board"):
+            apply_manual_restorations(plain, audit_timeline(plain), anchors)
+        del moved["battlefieldA"][0]["hidden"]
+        out["actionKind"] = "draw"
+        with self.assertRaisesRegex(ValueError, "unrelated log entry"):
+            apply_manual_restorations(plain, audit_timeline(plain), anchors)
+        out["actionKind"] = "board"
+        restored["base"] = [second, {**first, "exhausted": True}]
+        with self.assertRaisesRegex(ValueError, "restore the same occupants and state"):
+            apply_manual_restorations(plain, audit_timeline(plain), anchors)
+
     def test_timeline_restores_groups_and_projects_both_source_formats(self):
         def frame(action, score, log, **state):
             return {"index": len(frames), "actionType": action, "state": {

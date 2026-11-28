@@ -160,6 +160,8 @@ uv run --no-project python -B scripts/audit_atlas_replay.py riftatlas-replay.jso
 
 すべての復帰先が決まった記録には `--retained-replay` を使え、最後に残ったフレームだけを含むリプレイJSONを出力する。後続の取り込みでは、このJSON内での0始まりの位置を使う。`--timeline` の `retainedFrames` で元ファイルの位置に戻せる。フレーム内の `index` などの出典情報は元の値を保つ。どちらの機能も、個々の操作の合法性はLeanの照合に委ねる。
 
+Rewindを使わずに駒を動かしてから手動で戻した区間を確認済みの場合は、上のどちらかのコマンドに `--manual-restorations ALIGNMENT.json` を追加できる。たとえば `{"restorations": [{"firstFrame": 148, "lastFrame": 150}]}` は、元ファイルのその区間を直前の盤面（この例では147）に戻したものとして照合する。区間中に手札・山札・伏せ札・得点や他席の状態が変わらず、最後に元の盤面へ戻った場合にだけ通る。出力用のリプレイからはその区間のフレームと対応する盤面操作ログが除かれる。元ファイルはそのまま参照できる。
+
 席と手番号の対応が分かっている場合は、同じコマンドに `--observations ALIGNMENT.json` を付けて、照合に使える観測を出力できる。
 
 ```json
