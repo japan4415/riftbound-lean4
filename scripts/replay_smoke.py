@@ -962,6 +962,16 @@ def check_disclosure_observations(folder: Path, command: Callable[..., str], arc
     private["onlyFor"] = {"n": 1}
     inspect_game(folder, command, inputs, 1, error=error)
 
+    private["onlyFor"] = {"n": 0}
+    [later] = game["observations"]
+    later["order"] = {"stream": "camera", "position": 1}
+    game["observations"].append({"checkpoint": revealed, "order": {"stream": "camera", "position": 0},
+                                 "facts": [{"result": {"result": None}}]})
+    source.write_text(json.dumps(inputs), encoding="utf-8")
+    assert json.loads(command("record", source, output)) == summary
+    ordered = inspect_game(folder, command, inputs, 1)["matchedObservations"]
+    assert sorted((row["observation"], row["matchedAt"]) for row in ordered) == [(0, revealed), (1, revealed)]
+
 
 def check_missing_answer_comparison(folder: Path, command: Callable[..., str], archive: dict,
                                     steps: list[dict], looked: int, revealed: int) -> None:
@@ -1723,6 +1733,58 @@ def check_atlas_observations(folder: Path, command: Callable[..., str], saved: d
     assert failed["checkpoint"] == checkpoint - 1
 
 
+def check_ordered_atlas_observations(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
+    steps = view["games"][0]["steps"]
+    late = next(row for row in steps if any(row["state"]["points"]))
+    early = steps[late["i"] - 1]
+    assert early["state"]["points"] != late["state"]["points"]
+    atlas, anchors, source, archive = (folder / f"ordered-atlas-{name}.json" for name in
+                                        ("frames", "anchors", "input", "archive"))
+
+    def import_order(states, windows):
+        frames = [{"state": {"players": [{"seat": seat, "board": {"score": points}}
+                                          for seat, points in enumerate(row["state"]["points"])]}} for row in states]
+        atlas.write_text(json.dumps({"format": "riftatlas-replay", "root": {"r": 0},
+                                     "nodes": [["o", [["frames", frames]]]]}), encoding="utf-8")
+        anchors.write_text(json.dumps({"seats": [{"source": i, "target": i} for i in range(2)],
+                                       "frames": windows}), encoding="utf-8")
+        facts = json.loads(subprocess.check_output([sys.executable, "-B", ROOT / "scripts/audit_atlas_replay.py",
+                                                    atlas, "--observations", anchors]))
+        inputs = deepcopy(saved["input"])
+        inputs["games"][0].update(facts)
+        return inputs
+
+    def extent(frame):
+        return {"frame": frame, "checkpoint": early["i"], "through": late["i"]}
+
+    good = import_order([early, late, late], [extent(1), extent(0), extent(2)])
+    inspection = inspect_game(folder, command, good, 1)
+    assert [(row["observation"], row["matchedAt"]) for row in inspection["matchedObservations"]] == [
+        (1, early["i"]), (0, late["i"]), (2, late["i"])]
+    source.write_text(json.dumps(good), encoding="utf-8")
+    assert json.loads(command("record", source, archive)) == saved["summary"]
+    assert json.loads(command("verify", archive)) == saved["summary"]
+    assert json.loads(archive.read_bytes())["games"][0]["checkpoints"] == saved["games"][0]["checkpoints"]
+
+    reversed_source = import_order([late, early], [extent(1), extent(0)])
+    failure = inspect_game(folder, command, reversed_source, 1, explain=True)["failure"]
+    assert failure["observation"] == 0 and failure["answer"] == late["i"] and failure["kind"] == "observation"
+    source.write_text(json.dumps(reversed_source), encoding="utf-8")
+    command("record", source, archive, error="RiftAtlas frame 1")
+    rows = reversed_source["games"][0]["observations"]
+    rows[0]["order"]["stream"] = "another source"
+    assert inspect_game(folder, command, reversed_source, 1)["checkedObservations"] == 2
+
+    blocked = import_order([late, early], [{"frame": 0, "checkpoint": late["i"]},
+                                           {"frame": 1, "checkpoint": early["i"]}])
+    failure = inspect_game(folder, command, blocked, 1, explain=True)["failure"]
+    assert failure["observation"] == 1 and failure["answer"] == early["i"]
+    assert 'an earlier observation in stream "RiftAtlas"' in failure["message"]
+    rows = blocked["games"][0]["observations"]
+    rows[1]["order"]["position"] = rows[0]["order"]["position"]
+    inspect_game(folder, command, blocked, 1, error="source positions must be distinct")
+
+
 def check_duel_observations(folder: Path, command: Callable[..., str], saved: dict, view: dict) -> None:
     inputs = deepcopy(saved["input"])
     game = inputs["games"][0]
@@ -1940,6 +2002,7 @@ def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, eliminat
     check_duel_observations(folder, command, saved, view)
     check_deck_order_observations(folder, command, saved, view)
     check_atlas_observations(folder, command, saved, view)
+    check_ordered_atlas_observations(folder, command, saved, view)
     check_public_events(folder, command, saved, view)
 
     group_archive = folder / "group-move-archive.json"

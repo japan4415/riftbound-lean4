@@ -328,6 +328,14 @@ structure ReplayObservationHistory where
   /-- Both kinds of observation, in one chronological list. -/
   occurrencesAfter : Nat → Option (List ReplayOccurrence) := fun _ => none
 
+/-- A position in one source's chronological series of observations. -/
+structure ReplayObservationOrder where
+  /-- The source series compared independently of other series. -/
+  stream : String
+  /-- The source index that orders rows in this series. -/
+  position : Nat
+deriving DecidableEq, Repr, ToJson, FromJson
+
 /-- Facts from a source such as a scoreboard, video frame or independent game log. -/
 structure ReplayObservation where
   /-- The earliest possible number of applied answers. Zero is the initial state. -/
@@ -338,6 +346,8 @@ structure ReplayObservation where
   facts : List ReplayObservationFact
   /-- If the source could not identify the exact answer count, the last eligible checkpoint. -/
   through? : Option Nat := none
+  /-- When supplied, matching checkpoints in this series must be nondecreasing in source order. -/
+  order? : Option ReplayObservationOrder := none
 deriving DecidableEq, Repr, ToJson, FromJson
 
 /-- Reject reversed observation windows and invalid start checkpoints for recorded history. -/
@@ -350,6 +360,18 @@ def ReplayObservation.checkWindow (observation : ReplayObservation) : Except Str
       let last := observation.through?.getD observation.checkpoint
       unless after < last do
         throw s!"checkpoint {last}: event history must start at an earlier checkpoint"
+
+/-- Prepare independent rows by checkpoint and grouped rows by source position. -/
+def ReplayObservation.schedule (observations : List ReplayObservation) : Except String (List ReplayObservation) := do
+  observations.forM ReplayObservation.checkWindow
+  let (independent, ordered) := observations.partition (·.order?.isNone)
+  let orders := ordered.filterMap (·.order?)
+  unless decide orders.Nodup do throw "observation source positions must be distinct within each stream"
+  let streams := (orders.map (·.stream)).eraseDups
+  let grouped := streams.flatMap fun stream =>
+    (ordered.filter (fun row => row.order?.any (·.stream == stream))).mergeSort
+      (fun a b => a.order?.any fun first => b.order?.any fun second => first.position <= second.position)
+  return independent.mergeSort (fun a b => a.checkpoint <= b.checkpoint) ++ grouped
 
 /-- Does this answer need to retain faces during the automatic work between decisions? -/
 def ReplayObservation.wantsDisclosures (schedule : List ReplayObservation) (checkpoint : Nat) : Bool :=
@@ -716,10 +738,13 @@ def ReplayObservation.checkFacts (observation : ReplayObservation) (s : GameStat
     (history : ReplayObservationHistory := {}) : Except String PUnit :=
   observation.facts.forM (fun fact => fact.check s events disclosures before history)
 
+private def ReplayObservation.errorPrefix (observation : ReplayObservation) (checkpoint : Nat) : String :=
+  let source := observation.source?.map (fun label => s!" ({(toJson label).compress})") |>.getD ""
+  s!"checkpoint {checkpoint}: observation{source}"
+
 private def checkEligibleObservation (checkpoint : Nat) (check : ReplayObservation → Except String PUnit)
     (observation : ReplayObservation) : Except String (Option ReplayObservation) :=
-  let source := observation.source?.map (fun label => s!" ({(toJson label).compress})") |>.getD ""
-  let errorPrefix := s!"checkpoint {checkpoint}: observation{source}"
+  let errorPrefix := observation.errorPrefix checkpoint
   let last := observation.through?.getD observation.checkpoint
   if last < checkpoint then .error s!"{errorPrefix}: its last eligible checkpoint was {last}"
   else match check observation with
@@ -736,20 +761,47 @@ private def checkAtUsing {Error : Type} (schedule : List ReplayObservation) (che
   let (eligible, later) := schedule.span (fun observation => observation.checkpoint <= checkpoint)
   (eligible.filterMapM check).map (· ++ later)
 
-/-- Validate the observations at this position and advance an ordered observation schedule. -/
-def ReplayObservation.checkAt (schedule : List ReplayObservation) (checkpoint : Nat)
-    (s : GameState) (events : List Event := []) (disclosures : List CardDisclosure := [])
-    (before : Option GameState := none) (history : ReplayObservationHistory := {}) :
-    Except String (List ReplayObservation) :=
-  checkAtUsing schedule checkpoint (checkEligibleObservation checkpoint
-    (fun observation => observation.checkFacts s events disclosures before history))
-
 /-- An observation that stopped the checkpoint, used to locate its input row. -/
 structure ReplayObservationFailure where
   /-- The original observation being checked. -/
   observation : ReplayObservation
   /-- The diagnostic shown by an ordinary observation check. -/
   message : String
+
+private def checkOrderedRow (checkpoint : Nat)
+    (check : ReplayObservation → Except String (Option ReplayObservation))
+    (waiting : List String) (row : ReplayObservation) : Except ReplayObservationFailure (Bool × List String) := do
+  let stream := row.order?.map (·.stream)
+  let suspend := (false, stream.toList ++ waiting)
+  if stream.any waiting.contains then
+    let last := row.through?.getD row.checkpoint
+    if last <= checkpoint then
+      let name := stream.getD ""
+      throw ⟨row, s!"{row.errorPrefix checkpoint}: an earlier observation in stream {toJson name |>.compress} did not match by checkpoint {last}"⟩
+    return (false, waiting)
+  if checkpoint < row.checkpoint then return suspend
+  let pending ← (check row).mapError (⟨row, ·⟩)
+  return if pending.isSome then suspend else (true, waiting)
+
+private def checkOrderedUsing (checkpoint : Nat)
+    (check : ReplayObservation → Except String (Option ReplayObservation))
+    (waiting : List String) : List ReplayObservation → Except ReplayObservationFailure (List ReplayObservation)
+  | [] => .ok []
+  | row :: later => do
+    let (matched, waiting) ← checkOrderedRow checkpoint check waiting row
+    let pending ← checkOrderedUsing checkpoint check waiting later
+    return if matched then pending else row :: pending
+
+/-- Validate observations at a checkpoint, respecting any declared source order. -/
+def ReplayObservation.checkAt (schedule : List ReplayObservation) (checkpoint : Nat)
+    (s : GameState) (events : List Event := []) (disclosures : List CardDisclosure := [])
+    (before : Option GameState := none) (history : ReplayObservationHistory := {}) :
+    Except String (List ReplayObservation) :=
+  let check := checkEligibleObservation checkpoint
+    (fun observation => observation.checkFacts s events disclosures before history)
+  if schedule.any (·.order?.isSome) then
+    (checkOrderedUsing checkpoint check [] schedule).mapError (·.message)
+  else checkAtUsing schedule checkpoint check
 
 /-- Use the same scheduled checks and keep the original row on error. -/
 def ReplayObservation.checkAtDetailed (schedule : List ReplayObservation) (checkpoint : Nat)
@@ -758,7 +810,8 @@ def ReplayObservation.checkAtDetailed (schedule : List ReplayObservation) (check
     Except ReplayObservationFailure (List ReplayObservation) :=
   let check := checkEligibleObservation checkpoint
     (fun observation => observation.checkFacts s events disclosures before history)
-  checkAtUsing schedule checkpoint (fun row => (check row).mapError (⟨row, ·⟩))
+  if schedule.any (·.order?.isSome) then checkOrderedUsing checkpoint check [] schedule
+  else checkAtUsing schedule checkpoint (fun row => (check row).mapError (⟨row, ·⟩))
 
 private theorem filterMapM_erase_observation_error (eligible : List ReplayObservation)
     (check : ReplayObservation → Except String (Option ReplayObservation)) :
@@ -791,6 +844,9 @@ theorem ReplayObservation.checkAtDetailed_erase (schedule : List ReplayObservati
   let check := checkEligibleObservation checkpoint fun row => row.checkFacts s events disclosures before history
   let due (row : ReplayObservation) := decide (row.checkpoint <= checkpoint)
   let report (row : ReplayObservation) := (check row).mapError (ReplayObservationFailure.mk row)
+  unfold checkAtDetailed checkAt
+  split
+  · rfl
   change (checkAtUsing schedule checkpoint report).mapError _ = checkAtUsing schedule checkpoint check
   unfold checkAtUsing
   cases schedule.span due with
@@ -883,11 +939,11 @@ private theorem discharge_of_removed {index : Nat} {check : ReplayObservation �
             subst pending
             exact ih later inRest (fun hm => removed (List.mem_cons_of_mem _ hm))
 
-/-- An observation removed by a successful checkpoint check matched every fact within its window. -/
-theorem ReplayObservation.checkAt_removed_matched {schedule pending : List ReplayObservation}
+private theorem checkIndependentAt_removed_matched {schedule pending : List ReplayObservation}
     {index : Nat} {s : GameState} {events : List Event} {disclosures : List CardDisclosure}
     {before : Option GameState} {history : ReplayObservationHistory} {observation : ReplayObservation}
-    (ran : ReplayObservation.checkAt schedule index s events disclosures before history = .ok pending)
+    (ran : checkAtUsing schedule index (checkEligibleObservation index (fun row =>
+      row.checkFacts s events disclosures before history)) = .ok pending)
     (member : observation ∈ schedule) (removed : observation ∉ pending) :
     observation.checkpoint ≤ index ∧ index ≤ observation.through?.getD observation.checkpoint ∧
       observation.checkFacts s events disclosures before history = .ok () := by
@@ -913,6 +969,78 @@ theorem ReplayObservation.checkAt_removed_matched {schedule pending : List Repla
     have within : due observation = true := List.all_eq_true.mp List.all_takeWhile _ inDue
     have verified := discharge_of_removed result inDue (fun h => removed (List.mem_append_left _ h))
     exact ⟨of_decide_eq_true within, checkEligible_discharge verified⟩
+
+private theorem checkOrderedRow_discharges {index : Nat}
+    {check : ReplayObservation → Except String (Option ReplayObservation)}
+    {waiting remaining : List String} {row : ReplayObservation}
+    (checked : checkOrderedRow index check waiting row = .ok (true, remaining)) :
+    row.checkpoint ≤ index ∧ check row = .ok none := by
+  simp only [checkOrderedRow] at checked
+  split at checked
+  · split at checked <;> cases checked
+  · split at checked
+    · cases checked
+    · rename_i due
+      cases result : check row with
+      | error error => simp [result, Except.mapError, bind, Except.bind] at checked
+      | ok pending =>
+        cases pending with
+        | none => exact ⟨Nat.le_of_not_lt due, rfl⟩
+        | some next => simp [result, Except.mapError, bind, Except.bind, pure, Except.pure] at checked
+
+private theorem checkOrderedUsing_removed {index : Nat}
+    {check : ReplayObservation → Except String (Option ReplayObservation)} {waiting : List String}
+    {schedule pending : List ReplayObservation} {row : ReplayObservation}
+    (checked : checkOrderedUsing index check waiting schedule = .ok pending)
+    (member : row ∈ schedule) (removed : row ∉ pending) :
+    row.checkpoint ≤ index ∧ check row = .ok none := by
+  induction schedule generalizing pending waiting with
+  | nil => simp at member
+  | cons head rest ih =>
+    simp only [checkOrderedUsing] at checked
+    cases first : checkOrderedRow index check waiting head with
+    | error error => simp [first, bind, Except.bind] at checked
+    | ok decision =>
+      obtain ⟨matched, waiting'⟩ := decision
+      cases other : checkOrderedUsing index check waiting' rest with
+      | error error => simp [first, other, bind, Except.bind] at checked
+      | ok kept =>
+        cases matched with
+        | false =>
+          simp [first, other, bind, Except.bind, pure, Except.pure] at checked
+          subst pending
+          rcases List.mem_cons.mp member with same | found
+          · subst head
+            exact (removed List.mem_cons_self).elim
+          · exact ih other found (fun h => removed (List.mem_cons_of_mem _ h))
+        | true =>
+          simp [first, other, bind, Except.bind, pure, Except.pure] at checked
+          subst pending
+          rcases List.mem_cons.mp member with same | found
+          · subst head
+            exact checkOrderedRow_discharges first
+          · exact ih other found removed
+
+/-- An observation removed by a successful checkpoint check matched every fact within its window. -/
+theorem ReplayObservation.checkAt_removed_matched {schedule pending : List ReplayObservation}
+    {index : Nat} {s : GameState} {events : List Event} {disclosures : List CardDisclosure}
+    {before : Option GameState} {history : ReplayObservationHistory} {observation : ReplayObservation}
+    (ran : ReplayObservation.checkAt schedule index s events disclosures before history = .ok pending)
+    (member : observation ∈ schedule) (removed : observation ∉ pending) :
+    observation.checkpoint ≤ index ∧ index ≤ observation.through?.getD observation.checkpoint ∧
+      observation.checkFacts s events disclosures before history = .ok () := by
+  let check := checkEligibleObservation index fun row => row.checkFacts s events disclosures before history
+  simp only [ReplayObservation.checkAt] at ran
+  split at ran
+  · change (checkOrderedUsing index check [] schedule).mapError _ = .ok pending at ran
+    cases checked : checkOrderedUsing index check [] schedule with
+    | error error => simp [checked, Except.mapError] at ran
+    | ok rows =>
+      simp [checked, Except.mapError] at ran
+      subst pending
+      have ⟨due, verified⟩ := checkOrderedUsing_removed checked member removed
+      exact ⟨due, checkEligible_discharge verified⟩
+  · exact checkIndependentAt_removed_matched ran member removed
 
 end RiftboundDriver
 

@@ -205,6 +205,22 @@ class AtlasReplayAuditTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "no fully identified visible deck order"):
                 facts()
 
+    def test_frame_order_uses_source_positions_not_alignment_row_order(self):
+        state = {"players": [{"seat": 4, "board": {"legendXp": 1}}]}
+        replay = {"format": "riftatlas-replay", "nodes": [["o", [["frames", [{"state": state}, None,
+                                                                             {"state": state}]]]]],
+                  "root": {"r": 0}}
+        anchors = {"seats": [{"source": 4, "target": 0}], "frames": [
+            {"frame": 2, "checkpoint": 4, "through": 9}, {"frame": 0, "checkpoint": 3, "through": 10},
+        ]}
+        extracted = extract_observations(replay, anchors)["observations"]
+        self.assertEqual([row["order"] for row in extracted], [
+            {"stream": "RiftAtlas", "position": 2}, {"stream": "RiftAtlas", "position": 0},
+        ])
+        single = {**anchors, "frames": anchors["frames"][:1], "stream": "second recording"}
+        [row] = extract_observations(replay, single)["observations"]
+        self.assertEqual(row["order"], {"stream": "second recording", "position": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

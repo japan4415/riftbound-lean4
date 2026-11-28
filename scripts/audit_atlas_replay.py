@@ -308,6 +308,10 @@ def extract_observations(raw: object, anchors: object) -> dict:
     pairs = anchors.get("frames")
     if not isinstance(pairs, list) or not pairs:
         raise ValueError("the alignment needs at least one source frame")
+    stream = anchors.get("stream", "RiftAtlas")
+    if not isinstance(stream, str) or not stream.strip():
+        raise ValueError("the alignment stream must be a nonempty string")
+    ordered = len(pairs) > 1 or "stream" in anchors
     codes, rune_ids = observation_card_catalog()
     observations = []
     used_frames = set()
@@ -333,6 +337,8 @@ def extract_observations(raw: object, anchors: object) -> dict:
         if not facts:
             raise ValueError(f"source frame {index} has no supported observations for the mapped seats")
         observation = {"checkpoint": checkpoint, "source": f"RiftAtlas frame {index}", "facts": facts}
+        if ordered:
+            observation["order"] = {"stream": stream, "position": index}
         if through is not None:
             observation["through"] = through
         observations.append(observation)

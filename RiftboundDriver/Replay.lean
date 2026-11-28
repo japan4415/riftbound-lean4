@@ -932,10 +932,8 @@ structure GameInputs where
   observations? : Option (List ReplayObservation) := none
 deriving DecidableEq, Repr, ToJson, FromJson
 
-private def GameInputs.observationSchedule (input : GameInputs) : Except String (List ReplayObservation) := do
-  let observations := input.observations?.getD []
-  observations.forM ReplayObservation.checkWindow
-  return observations.mergeSort (fun a b => a.checkpoint <= b.checkpoint)
+private def GameInputs.observationSchedule (input : GameInputs) : Except String (List ReplayObservation) :=
+  ReplayObservation.schedule (input.observations?.getD [])
 
 /-- Rules pinned by a saved recording. -/
 structure ReplayRules where
