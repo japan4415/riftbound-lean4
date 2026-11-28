@@ -216,6 +216,8 @@ Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers
 
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。
 
+すでにあるChainに手札のSpellを重ねた場合は、`"duringChain": true` を指定する。先に載っていた手札のSpellとLegendの能力の順番を、支払い前から宣言後まで照合する。`beforeFacts` に支払い直前のChainと優先権、`facts` に宣言直後のChainが出る。優先権を渡す操作は再生時に入力する。
+
 Showdownで別の席がFocusをパスした直後に支払いを始めたSpellには、`showdownFrame` にそのパスの位置を指定する。パスのログにあるBattlefieldを `battlefields` の対応付けで確認する。出力の `beforeFacts` は最初のRune操作の直前に置き、その席が実際にFocusを持つことをLeanで照合する。
 
 Focusのパスが記録されていない2人対戦では、両席の表向きのUnitがいるBattlefieldを `"showdownBattlefield": "battlefieldB"` のように指定できる。術者が非ターンプレイヤーであることを元記録から確認し、`beforeFacts` に推定したFocusを出力する。Focusを渡す操作は再生時に入力する。支払いログに `(+1E)` のような余剰Energyがある場合は、支払い前後のプールと消耗・RecycleしたRuneを照合し、Spellを置いた直後に残るEnergyを `facts` に出力する。

@@ -946,7 +946,7 @@ def extract_paid_units(raw: object, anchors: object) -> list[dict]:
 
 
 def payment_sequence(graph: ReplayGraph, frames: list, seats: dict[int, int], payment: int, play: int,
-                     action: str, description: str, funding: str = "payment_batch", *, showdown: bool = False
+                     action: str, description: str, funding: str = "payment_batch", *, allow_off_turn: bool = False
                      ) -> tuple[str, list[dict], list[dict], int]:
     pay_frames = [graph.object(frames[index]) or {} for index in range(payment, play)]
     play_frame = graph.object(frames[play]) or {}
@@ -955,7 +955,7 @@ def payment_sequence(graph: ReplayGraph, frames: list, seats: dict[int, int], pa
             or any((frame.get("actionType"), frame.get("actorPlayerId")) != (funding, actor) for frame in pay_frames)):
         raise ValueError(f"the selected frames must record one actor's payment and {description}")
     states = [frame_state(graph, frames, index) for index in range(payment - 1, play + 1)]
-    active = states[0].get("activeTurnPlayerId") if showdown else actor
+    active = states[0].get("activeTurnPlayerId") if allow_off_turn else actor
     boards, target = actor_main_boards(graph, states, actor, seats, description, active=active)
     return actor, states, boards, target
 
@@ -1523,6 +1523,25 @@ def gold_spell_payment(graph: ReplayGraph, boards: list[dict], states: list[dict
     return gold_add_answer(seat, gold_frame, domain), facts
 
 
+def observed_spell_chain(graph: ReplayGraph, entries: list[dict], state: dict, seats: dict[int, int],
+                         catalog: ObservationCardCatalog, label: str) -> list[dict]:
+    players = mapped_player_ids(seat_players(graph, state), seats)
+    seen, items = set(), []
+    for entry in entries:
+        card = graph.object(entry.get("card")) or {}
+        actor = entry.get("byPlayerId")
+        identity = entry.get("sourceCardId")
+        code = catalog.identify(card)
+        if (not isinstance(actor, str) or actor not in players or not isinstance(identity, str) or not identity
+                or identity in seen or code is None or card.get("hidden", False)
+                or (entry.get("fromZone"), card.get("type")) not in (("hand", "spell"), ("legend", "legend"))):
+            raise ValueError(f"{label}: the earlier Chain items must identify visible Spells from hand or Legend abilities")
+        seen.add(identity)
+        kind, key = ("ability", "source") if card["type"] == "legend" else ("spell", "card")
+        items.append({kind: {"controller": {"n": players[actor]}, key: {"code": code}}})
+    return items
+
+
 def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
     graph = ReplayGraph(raw)
     frames = graph.frames()
@@ -1564,12 +1583,16 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
         if "showdownBattlefield" in row and (not isinstance(focus_column, str) or focus_column not in lanes or focus is not None):
             raise ValueError("showdownBattlefield needs a mapped Battlefield column and no showdownFrame")
         showdown = focus is not None or focus_column is not None
+        during_chain = row.get("duringChain", False)
+        if type(during_chain) is not bool or (during_chain and showdown):
+            raise ValueError("duringChain must be a boolean and cannot be combined with a Showdown Focus anchor")
+        allow_off_turn = showdown or during_chain
         if (row.get("top") not in ("first", "last") or not isinstance(row.get("choice"), (str, dict))
                 or ("targets" in row) == arrow_targets or (not arrow_targets and not isinstance(row["targets"], list))):
             raise ValueError("a paid Spell needs the Rune Deck orientation, targets, and declaration choice")
         end_action = "chain_add" if gold is None else "create_token" if has_token else "toggle_exhausted"
         actor, states, boards, target = payment_sequence(graph, frames, seats, payment, payment_end,
-                                                         end_action, "declaration", funding, showdown=showdown)
+                                                         end_action, "declaration", funding, allow_off_turn=allow_off_turn)
         label = f"RiftAtlas frames {payment} and {declaration}"
         if gold is not None:
             for index, action in ((gold, "toggle_exhausted"), (declaration, "chain_add")):
@@ -1578,7 +1601,7 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                     raise ValueError(f"{label}: the Gold operation and Spell must belong to the same actor")
             states.extend(frame_state(graph, frames, index) for index in range(payment_end + 1, declaration + 1))
             boards, target = actor_main_boards(graph, states, actor, seats, "Gold-funded declaration",
-                                               active=states[0].get("activeTurnPlayerId") if showdown else actor)
+                                               active=states[0].get("activeTurnPlayerId") if allow_off_turn else actor)
         focus_fact = (showdown_before_payment(graph, frames, states, seats, lanes, focus, actor, target, catalog, label)
                       if focus is not None else None)
         if focus_column is not None:
@@ -1593,13 +1616,20 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
             check_gold_removal(graph, boards[0], boards[1], catalog, label)
             check_payment_zones(graph, boards[1:], label, ("base",), energy_balance=energy_balance and energy_balance[1:])
         chains = [graph.array(state.get("chainEntries")) for state in states]
-        if any(chain != [] for chain in chains[:-1]) or chains[-1] is None or len(chains[-1]) != 1:
-            raise ValueError(f"{label}: the declaration must add one Spell to an empty Chain")
-        entry = graph.object(chains[-1][0]) or {}
+        if any(chain is None for chain in chains):
+            raise ValueError(f"{label}: every payment and declaration frame must identify a Chain")
+        old, *middle, after = [[graph.object(ref) or {} for ref in chain] for chain in chains]
+        if (bool(old) != during_chain or any(chain != old for chain in middle)
+                or not after or after[1:] != old):
+            expected = "the unchanged earlier Chain" if during_chain else "an empty Chain"
+            raise ValueError(f"{label}: the declaration must add one Spell above {expected}")
+        earlier_items = observed_spell_chain(graph, old, states[0], seats, catalog, label)
+        entry = after[0]
         card = graph.object(entry.get("card")) or {}
         identity, code = entry.get("sourceCardId"), catalog.identify(card)
         if (entry.get("byPlayerId") != actor or entry.get("fromZone") != "hand" or not isinstance(identity, str)
-                or not identity or code is None or card.get("type") != "spell" or card.get("hidden", False)):
+                or not identity or any(item.get("sourceCardId") == identity for item in old)
+                or code is None or card.get("type") != "spell" or card.get("hidden", False)):
             raise ValueError(f"{label}: the Chain item must identify the actor's visible Spell from hand")
         before, funded, remaining = [source_zone(graph, board, "hand", label) for board in (boards[0], *boards[-2:])]
         if (before != funded or identity not in funded or catalog.identify(funded[identity]) != code
@@ -1632,6 +1662,8 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
                       if arrow_targets else "targets and mode supplied by the transcription")
         if focus_column is not None:
             provenance += f"; Showdown at {focus_column} supplied by the transcription"
+        if during_chain:
+            provenance += "; Chain priority supplied by the transcription"
         play = {
             "seat": seat, "source": {"card": {"code": code}, "location": {"zone": {"zone": {"player": {"p": seat, "k": "hand"}}}}},
             "targets": targets, "choice": row["choice"],
@@ -1641,10 +1673,15 @@ def extract_paid_spells(raw: object, anchors: object) -> list[dict]:
             play["spellExhausts"] = spell_exhaustion_group(graph, frames, seats, lanes, actor, target, payment,
                                                            row["exhaustFrames"], catalog, label)
         answers.append({"inferredCardPlay": {"play": play, "evidence": f"Spell placed on the Chain in {label}; {provenance}"}})
-        facts.append({"chainOrder": {"items": [{"spell": {"controller": seat, "card": {"code": code}}}]}})
+        facts.append({"chainOrder": {"items": [{"spell": {"controller": seat, "card": {"code": code}}}, *earlier_items]}})
         item = {"paymentFrame": payment, "declarationFrame": declaration, "source": label, "answers": answers, "facts": facts}
         if focus_fact:
             item["beforeFacts"] = [focus_fact]
+        if during_chain:
+            item["beforeFacts"] = [
+                {"chainOrder": {"items": earlier_items}},
+                {"priority": {"window": {"chain": {"seat": seat, "passes": None}}}},
+            ]
         if post_trigger:
             item["postTriggerFacts"] = post_trigger
         report.append(item)

@@ -856,6 +856,54 @@ class AtlasReplayAuditTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must remove one Base token"):
                     importer(replay, alignment)
 
+    def test_reaction_payment_preserves_the_existing_chain(self):
+        reaction = {"id": "reaction", "cardCode": "OGN-169", "type": "spell"}
+        rune = {"id": "rune", "cardCode": "OGN-126", "exhausted": False}
+        before = {"hand": [reaction], "runeArea": [rune], "runeDeck": [], "floatingEnergy": 0, "floatingPower": 0}
+        paid = {**before, "runeArea": [{**rune, "exhausted": True}]}
+        cast = {**paid, "hand": []}
+        chain = [
+            {"id": "ability", "byPlayerId": "reactor", "sourceCardId": "legend", "fromZone": "legend",
+             "card": {"cardCode": "RAD-153", "type": "legend"}},
+            {"id": "first", "byPlayerId": "active", "sourceCardId": "older", "fromZone": "hand",
+             "card": {"cardCode": "OGN-209", "type": "spell"}},
+        ]
+        newest = {"id": "newest", "byPlayerId": "reactor", "sourceCardId": "reaction",
+                  "fromZone": "hand", "card": reaction}
+        log = {"id": "payment", "authorPlayerId": "reactor", "actionKind": "resource",
+               "text": "Player exhausted 1 Body rune."}
+        frames = [{"actionType": action, "actorPlayerId": "reactor", "state": {
+            "phase": "in_game", "activeTurnStep": "main", "turnNumber": 7, "activeTurnPlayerId": "active",
+            "players": [{"seat": 0, "id": "reactor", "board": board}, {"seat": 1, "id": "active", "board": {}}],
+            "chainEntries": [newest, *chain] if index == 2 else list(chain), "log": [log] if index else [],
+        }} for index, (action, board) in enumerate(zip(("earlier", "rune_batch", "chain_add"), (before, paid, cast), strict=True))]
+        replay = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": frames}}
+        row = {"paymentFrame": 1, "declarationFrame": 2, "targets": [], "choice": "plain", "top": "last", "duringChain": True}
+        alignment = {"seats": [{"source": 0, "target": 0}, {"source": 1, "target": 1}], "plays": [row]}
+        [result] = extract_paid_spells(replay, alignment)
+        existing = [
+            {"ability": {"controller": {"n": 0}, "source": {"code": "RAD-153"}}},
+            {"spell": {"controller": {"n": 1}, "card": {"code": "OGN-209"}}},
+        ]
+        self.assertEqual(result["beforeFacts"], [
+            {"chainOrder": {"items": existing}},
+            {"priority": {"window": {"chain": {"seat": {"n": 0}, "passes": None}}}},
+        ])
+        self.assertEqual(result["facts"][-1], {"chainOrder": {"items": [
+            {"spell": {"controller": {"n": 0}, "card": {"code": "OGN-169"}}}, *existing,
+        ]}})
+        frames[-1]["state"]["chainEntries"] = [newest, *reversed(chain)]
+        with self.assertRaisesRegex(ValueError, "unchanged earlier Chain"):
+            extract_paid_spells(replay, alignment)
+        frames[-1]["state"]["chainEntries"] = [newest, *chain]
+        chain[0]["fromZone"] = "base"
+        with self.assertRaisesRegex(ValueError, "visible Spells from hand or Legend abilities"):
+            extract_paid_spells(replay, alignment)
+        chain[0]["fromZone"] = "legend"
+        row["duringChain"] = False
+        with self.assertRaisesRegex(ValueError, "same player's Main phase"):
+            extract_paid_spells(replay, alignment)
+
     def test_off_turn_spell_keeps_surplus_energy_from_two_recycled_runes(self):
         runes = [{"id": name, "cardCode": "OGN-126", "exhausted": False} for name in ("one", "two")]
         unit = {"id": "defender", "cardCode": "OGN-199", "type": "unit", "exhausted": True}
