@@ -336,6 +336,12 @@ Command: Attack の Chain で、5枚の閲覧、公開する1枚の選択とド�
 
 Combat Chef で装着費用を払った後のコピー元の選択と、Blade of the Exile の代替費用で選んだ Unit が消耗してから装着される順序を照合する。[VendettaA.lean](../RiftboundTest/VendettaA.lean) [RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
 
+### 3ax. カード登録時に装着時の置換を検査する
+
+登録カードの装着時の置換効果をまとめて検査する。解決中にカードの定義がコピーされ、Gear が Unit 化していても、装着時に追加される Run はこの検査を通った効果本体から作られる。検査結果を使い、通常の装着、費用を払う装着、すでに停止を証明した命令が混在する Run を処理できる。途中で応答が必要なら入力を待ち、それ以外は元の Run の続きに戻る。コンパイル時の登録カード検査は、Limited や投了で使う能力のない Battlefield を加えた場合にも適用できる。[AttachmentWork.lean](../Riftbound/Invariant/AttachmentWork.lean) [登録カードの検査](../RiftboundCards/AttachmentWork.lean)
+
+同じ Run で Shady Spectacles を装着してコピーし、続いて別の Equipment を装着するケースを照合する。装着時に自身を外して付け直すテスト用の効果は、この検査で拒否する。[RadianceAK.lean](../RiftboundTest/RadianceAK.lean)
+
 ## 4. 進め方の案（単位に分ける）
 
 | 単位 | 内容 | 大きさの見込み |

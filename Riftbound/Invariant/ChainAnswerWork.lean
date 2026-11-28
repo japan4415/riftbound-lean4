@@ -1,6 +1,7 @@
 module
 
 public import Riftbound.Invariant.ChainWork
+public import Riftbound.Invariant.AttachmentWork
 
 /-!
 # Answering effect decisions while resolving the Chain (I12)
@@ -651,7 +652,8 @@ def liveChainRunSupported (s : GameState) : Bool :=
 
 private theorem advance_liveChainRun_from_prefix {s : GameState} {item : ObjId}
     {original : List Frame} (wf : s.WF) (reads : MightRead.database s.cards)
-    (checked : liveChainRunSupported s = true)
+    (checked : liveChainRunSupported s = true ∨
+      (s.cards.attachmentWorkSupported = true ∧ attachmentRunSupported s = true))
     (keep : ResolutionPrefix [.finishSpell item] (TriggerWorkTail original) s.pending.tail)
     (ready : isOrdinaryDecisionTail original = true)
     (quiet : ∀ p rest, original = .priority p :: rest → ∀ f ∈ rest, f.observesCombat = false) :
@@ -665,9 +667,11 @@ private theorem advance_liveChainRun_from_prefix {s : GameState} {item : ObjId}
     held.insert (fun f member => (List.mem_singleton.mp member).symm ▸ rfl)
       (fun _ route added nonempty => route.insert front added nonempty) q ne
   have ran : AdvanceTo s reachable := by
-    rcases Bool.or_eq_true_iff.mp checked with play | generated
-    · exact advance_effectPlayRun_checked wf reads play keep insert
-    · exact advance_generatedRuns_checked wf reads generated keep insert
+    rcases checked with live | ⟨certificate, program⟩
+    · rcases Bool.or_eq_true_iff.mp live with play | generated
+      · exact advance_effectPlayRun_checked wf reads play keep insert
+      · exact advance_generatedRuns_checked wf reads generated keep insert
+    · exact advance_attachmentRun_checked wf reads certificate program keep insert
   have finished : AdvanceTo s (· = original) := ran.then reads (fun _ safe known held => by
     obtain ⟨_, pending, waiting⟩ := held
     exact advance_finish_chain_until_decision safe known pending waiting front)
@@ -685,7 +689,20 @@ theorem advance_effectPlayChain_to_preparedDecision {s : GameState} {item : ObjI
     ∃ t used events, AdvancePrefix s t used events ∧
       t.preparePriority.pending.head?.all (fun f => !f.isWork) = true ∧
       advance used s [] = .ok (t, events) :=
-  advance_liveChainRun_from_prefix wf reads (Bool.or_eq_true_iff.mpr (Or.inl checked))
+  advance_liveChainRun_from_prefix wf reads (.inl (Bool.or_eq_true_iff.mpr (Or.inl checked)))
+    ⟨tail, stack, tracked⟩ ready quiet
+
+/-- Finish a Chain Run with the database's attachment certificate, then prepare the next input. -/
+theorem advance_attachmentChain_to_preparedDecision {s : GameState} {item : ObjId}
+    {tail original : List Frame} (wf : s.WF) (reads : MightRead.database s.cards)
+    (certificate : s.cards.attachmentWorkSupported = true) (checked : attachmentRunSupported s = true)
+    (stack : s.pending.tail = .finishSpell item :: tail) (tracked : TriggerWorkTail original tail)
+    (ready : isOrdinaryDecisionTail original = true)
+    (quiet : ∀ p rest, original = .priority p :: rest → ∀ f ∈ rest, f.observesCombat = false) :
+    ∃ t used events, AdvancePrefix s t used events ∧
+      t.preparePriority.pending.head?.all (fun f => !f.isWork) = true ∧
+      advance used s [] = .ok (t, events) :=
+  advance_liveChainRun_from_prefix wf reads (.inr ⟨certificate, checked⟩)
     ⟨tail, stack, tracked⟩ ready quiet
 
 /-- Check the actual state obtained by selecting a card for Play during resolution. -/
@@ -741,7 +758,7 @@ theorem step_chainPlayPickAnswer_to_preparedDecision {s : GameState} {p : Player
     rfl
   obtain ⟨t, used, events, path, stopped, _⟩ :=
     advance_liveChainRun_from_prefix (withTriggers_wf observed safe) (cards.symm ▸ known)
-      (by simp [liveChainRunSupported, effectPlayRunSupported, supported]) resumed ready quiet
+      (.inl (by simp [liveChainRunSupported, effectPlayRunSupported, supported])) resumed ready quiet
   exact ⟨t, used, events, path, stopped⟩
 
 /-- Finish a checked permanent Play using the common Chain continuation. -/
@@ -772,7 +789,7 @@ theorem step_liveChainRunAfterPrefix_to_preparedDecision {s initial running : Ga
       (∀ extra, step (used + extra) s a = advance extra t events) ∧
       step used s a = .ok (t, events) := by
   obtain ⟨t, used, events, path, prepared, _⟩ :=
-    advance_liveChainRun_from_prefix safe reads checked ⟨tail, stack, tracked⟩ ready quiet
+    advance_liveChainRun_from_prefix safe reads (.inl checked) ⟨tail, stack, tracked⟩ ready quiet
   have full := entered.append path
   refine ⟨t, workUsed + used, before ++ (resolving ++ events), by omega, prepared, ?_, ?_⟩
   · intro extra
@@ -928,7 +945,7 @@ theorem step_chainActionRunPrefix_checked_to_preparedDecision {s initial running
       findCheckedChainRun_sound found (applyDeclaredAction_wf wf legal declared)
     obtain ⟨live, _, tail, _, stack, tracked, ready, quiet⟩ := checkedChainRunFrontier_sound supported
     obtain ⟨t, used, later, path, prepared, _⟩ :=
-      advance_liveChainRun_from_prefix safe (cards.symm ▸ reads) live ⟨tail, stack, tracked⟩ ready quiet
+      advance_liveChainRun_from_prefix safe (cards.symm ▸ reads) (.inl live) ⟨tail, stack, tracked⟩ ready quiet
     have full := entered.append path
     refine ⟨bound, t, n + used, before ++ (events ++ later), by omega,
       ⟨later, List.append_assoc ..⟩, prepared, ?_, ?_⟩

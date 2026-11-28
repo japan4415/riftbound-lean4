@@ -4,6 +4,7 @@ public import RiftboundCards.Registry
 public import RiftboundCards.BanList
 public import RiftboundCards.MightObservation
 public import RiftboundCards.MightRead
+public import RiftboundCards.AttachmentWork
 
 /-!
 # RiftboundCards

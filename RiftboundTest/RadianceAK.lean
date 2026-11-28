@@ -73,4 +73,29 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     !(byResources.obj? payer).any (·.exhausted) && (byExhaust.obj? payer).any (·.exhausted) &&
     byExhaust.hasKw chef' .ganking && (byResources.poolOf p).total == 0 && (byExhaust.poolOf p).total == 0
 
+-- A copied trait can be followed by a second attachment in the same Run.
+#guard radianceCase fun s => do
+  let p := s.me
+  let (s, spectacles) ← put s p "VEN-137" .base
+  let (s, blade) ← put s p "RAD-150" .base
+  let (s, wearer) ← put s p "VEN-074" .base
+  let (s, model) ← put s p "RAD-011" .base
+  let env : Env := { slots := [.obj spectacles, .obj blade, .obj wearer] }
+  let program := EffectList.ofList [
+    .prim (.attach (.slot 0) (.slot 2)), .prim (.attachPaying (.slot 1) (.slot 2) 1)]
+  let running := { (s.fund p 0) with pending := [.run p spectacles env program, .priority p] }
+  let (finished, events) ← (advance 100 running []).toOption
+  let attached := events.filterMap (fun | .attached gear unit => some (gear, unit) | _ => none)
+  return attachmentRunSupported running && !generatedRunsSupported running &&
+    attached == [(spectacles, wearer), (blade, wearer)] &&
+    (finished.cardDef? model).any (fun copied =>
+      (finished.cardDef? wearer).any (·.id == copied.id) && finished.hasKw wearer .ganking)
+
+-- A written replacement that recreates its own attachment needs a stronger certificate.
+#guard !(CardDB.mk [{
+  id := cid "LAB-ATTACH-CYCLE", name := "Attachment cycle fixture", types := [.gear],
+  abilities := [.replacement .attach .always (.of [] (.seqOf [
+    .prim (.detach .self), .prim (.attach .self (.slot 0))]))]
+}]).attachmentWorkSupported
+
 end RiftboundTest

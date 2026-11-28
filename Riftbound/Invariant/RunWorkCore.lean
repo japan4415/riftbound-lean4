@@ -215,7 +215,7 @@ theorem advance_run_frames {s : GameState} {frames : List Frame} {keeps : List F
     exact work.then reads (fun state safe checked keep => ih safe checked keep remaining)
 
 /-- Follow the certified Runs scheduled before the original invocation. -/
-private theorem advance_run_forks {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
+theorem advance_run_forks {s : GameState} {p : PlayerId} {src : ObjId} {env : Env}
     {effect : Effect} {more : EffectList} {rest frames : List Frame} {keeps : List Frame → Prop}
     (wf : s.WF) (reads : MightRead.database s.cards)
     (pending : s.pending = .run p src env (.cons effect more) :: rest)
