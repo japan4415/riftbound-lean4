@@ -56,12 +56,17 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let act (g : GameState) (who : Actor) (a : ActionKind) := (step 100 g ⟨who, a⟩).toOption
   let (casted, _) ← act s (.player p) (.playCard command ⟨1, [.calm]⟩ [] none none (.mode 1))
   let (passed, _) ← act casted (.player p) .pass
+  let .chainPass last _ :: continuation := passed.pending | none
   let (asked, looked) ← act passed (.player q) .pass
   let (choosing, _) ← act asked (.player p) (.decide true)
   let (recycling, drawn) ← act choosing (.player p) (.choose fifth)
   let order := [c, a, chosen, b]
   let (finished, _) ← act recycling .chance (.arrange order)
-  return seen.all (fun id => looked.contains (.lookedAt p id)) &&
+  return last == q && chainPassWorkSupported passed last continuation &&
+    chainAnswerWorkSupported asked ⟨.player p, .decide true⟩ &&
+    chainAnswerWorkSupported choosing ⟨.player p, .choose fifth⟩ &&
+    chainAnswerWorkSupported recycling ⟨.chance, .arrange order⟩ &&
+    seen.all (fun id => looked.contains (.lookedAt p id)) &&
     (legalFrameActions choosing).map Action.kind == [.choose chosen, .choose fifth] &&
     drawn.contains (.revealed p fifth) && drawn.contains (.drew p) &&
     finished.countIn p .hand "RAD-024" == 1 && finished.zone deck == suffix ++ order
