@@ -137,6 +137,8 @@ inductive ReplayPublicEvent where
   | burnedOut (seat : PlayerId)
   /-- The seat gained the given number of points. -/
   | pointsGained (seat : PlayerId) (points : Nat)
+  /-- The seat scored by Conquer at the Battlefield selected by its owner. -/
+  | battlefieldConquered (seat owner : PlayerId) (field : CardId)
 deriving DecidableEq, Repr, ToJson, FromJson
 
 private def replayEventCardWhere (visible : GameState → ObjId → Bool)
@@ -182,6 +184,11 @@ private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option Gam
   | .killedBySpell p => some (.killedBySpell p)
   | .burnedOut p => some (.burnedOut p)
   | .pointsGained p n => some (.pointsGained p n)
+  | .scored p field true => do
+    guard (s.locate field == some .battlefieldZone)
+    let object ← s.obj? field
+    let card ← object.kind.cardId?
+    return .battlefieldConquered p object.owner card
   | _ => none
 
 /-- Read the public events of one answer using the object identities before and after it. -/

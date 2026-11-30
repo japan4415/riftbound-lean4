@@ -2356,6 +2356,79 @@ def extract_priority_transitions(raw: object, anchors: object) -> list[dict]:
     return report
 
 
+def extract_conquests(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    if sorted(seats.values()) != [0, 1]:
+        raise ValueError("a Conquer observation needs both Duel seats")
+    lanes = source_battlefield_zones(anchors, seats)
+    requests = anchors.get("conquests")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one Conquer confirmation")
+    catalog, keys = observation_card_catalog(), TimelineKeys(graph)
+    report, used = [], set()
+    for request in requests:
+        position = request.get("frame") if isinstance(request, dict) else None
+        if not natural(position) or not 0 < position < len(frames) or position in used:
+            raise ValueError("a Conquer needs a distinct frame with a preceding state")
+        used.add(position)
+        frame = graph.object(frames[position]) or {}
+        actor = frame.get("actorPlayerId")
+        label = f"RiftAtlas Conquer confirmation at frame {position}"
+        before, after = (frame_state(graph, frames, pos) for pos in (position - 1, position))
+        prior, current = (seat_players(graph, state) for state in (before, after))
+        mapped = mapped_player_ids(prior, seats)
+        if (frame.get("actionType") != "battlefield_conquer_confirm" or not isinstance(actor, str) or actor not in mapped
+                or set(prior) != set(seats) or set(current) != set(seats) or len(mapped) != 2
+                or (before.get("phase"), before.get("activeTurnStep")) != ("in_game", "main")
+                or keys.key({k: v for k, v in before.items() if k not in ("log", "updatedAt", "players")})
+                != keys.key({k: v for k, v in after.items() if k not in ("log", "updatedAt", "players")})):
+            raise ValueError(f"{label}: a Conquer confirmation must keep the source timing and both players")
+        log = actor_log_entry(graph, actor, before, after, label, "battle")
+        match = re.fullmatch(r".+ conquered (.+) and scored ([1-9]\d*)\.", log)
+        if match is None:
+            raise ValueError(f"{label}: the source must name the conquered Battlefield and points awarded")
+        selected = []
+        for column, owner in lanes.items():
+            field, name = selected_field(graph, prior, seats, owner, catalog, label)
+            if name == match[1]:
+                selected.append((column, field))
+        if len(selected) != 1:
+            raise ValueError(f"{label}: the Conquer log must name one mapped Battlefield")
+        [(column, field)] = selected
+        gain, winner = int(match[2]), {"n": mapped[actor]}
+        scores, units = [], []
+        for source, target in seats.items():
+            seat = {"n": target}
+            old, new = prior[source], current[source]
+            old_board, new_board = (graph.object(row.get("board")) or {} for row in (old, new))
+            score = old_board.get("score")
+            expected = score + (gain if seat == winner else 0) if natural(score) else None
+            if (expected is None or not natural(new_board.get("score"))
+                    or keys.key({**old_board, "score": expected}) != keys.key(new_board)
+                    or keys.key({**old, "board": new.get("board")}) != keys.key(new)):
+                raise ValueError(f"{label}: only the conquering seat's score may increase by the logged amount")
+            scores.append({"score": {"seat": seat, "points": expected}})
+            occupants = source_zone(graph, new_board, column, label).values()
+            if any(str(card.get("type")).lower() not in ("unit", "gear") for card in occupants):
+                raise ValueError(f"{label}: the Battlefield occupants need known card types")
+            visible_units = [card for card in occupants if str(card.get("type")).lower() == "unit"]
+            codes = [catalog.identify(card) or token_code(catalog, card) for card in visible_units]
+            if (bool(codes) != (seat == winner) or None in codes
+                    or any(card.get("hidden", False) for card in visible_units)):
+                raise ValueError(f"{label}: the visible Units must identify an uncontested conquering seat")
+            units.append({"battlefieldUnits": {**field, "controller": seat,
+                                               "cards": [{"code": code} for code in codes]}})
+        facts = [*scores, {"battlefieldControl": {**field, "controller": winner}}, *units]
+        events = [{"battlefieldConquered": {**field, "seat": winner}},
+                  {"pointsGained": {"seat": winner, "points": gain}}]
+        report.append({"frames": [position], "source": label, "answers": [], "facts": facts, "events": events})
+    return report
+
+
 def compose_answers(value: object, label: str) -> list[dict]:
     if (not isinstance(value, list) or any(not isinstance(answer, dict) or len(answer) != 1
                                           or "unknown" in answer for answer in value)):
@@ -2372,6 +2445,7 @@ def compose_segment(raw: object, anchors: dict, segment: dict) -> tuple[int | No
         "move": ("moves", extract_standard_moves), "hide": ("plays", extract_hides),
         "equip": ("plays", extract_equips), "endTurn": ("turns", extract_end_turns),
         "priority": ("transitions", extract_priority_transitions),
+        "conquer": ("conquests", extract_conquests),
     }
     if not isinstance(kind, str) or kind not in extractors or not isinstance(alignment := segment.get("alignment"), dict):
         raise ValueError("each source segment needs a supported kind and its alignment or frame range")
@@ -2402,6 +2476,7 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
     seats = source_seats(anchors)
     catalog = observation_card_catalog()
     answers, observations, mapping, gaps = script["answers"], [], [], []
+    boundaries = {}
 
     def observe(checkpoint, source, facts):
         if facts:
@@ -2410,6 +2485,8 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
     def source_range(first, last, kind, before):
         mapping.append({"firstFrame": first, "lastFrame": last, "kind": kind,
                         "beforeCheckpoint": before, "afterCheckpoint": len(answers)})
+        if kind != "gap":
+            boundaries[last] = len(answers)
 
     def gap(first, last, description, candidates):
         before = len(answers)
@@ -2456,7 +2533,14 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
             observe(before, f"RiftAtlas frame {start - 1}", report.get("beforeFacts", []))
             answers.extend(report["answers"])
             answers.extend(settle)
-            observe(len(answers), report.get("source", label), report["facts"])
+            facts = report["facts"]
+            if events := report.get("events"):
+                after_frame = segment["alignment"].get("afterFrame")
+                earlier = boundaries.get(after_frame) if natural(after_frame) else None
+                if earlier is None or earlier >= len(answers):
+                    raise ValueError(f"{label}: afterFrame must close an earlier aligned segment before the event checkpoint")
+                facts = [*facts, {"eventsAcrossAnswers": {"afterCheckpoint": earlier, "events": events}}]
+            observe(len(answers), report.get("source", label), facts)
             answers.extend(triggers)
             observe(len(answers), report.get("source", label), report.get("postTriggerFacts", []))
         for check in checks:
@@ -2510,6 +2594,8 @@ def main() -> None:
                          help="extract a recorded End Turn and the next active seat")
     options.add_argument("--priority-answers", type=Path, metavar="ALIGNMENT.json",
                          help="extract recorded Showdown passes and visible Chain resolutions")
+    options.add_argument("--conquer-observations", type=Path, metavar="ALIGNMENT.json",
+                         help="extract recorded Conquer control, points and surviving Units")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
@@ -2555,6 +2641,9 @@ def main() -> None:
         elif args.priority_answers is not None:
             anchors = json.loads(args.priority_answers.read_text(encoding="utf-8"))
             report = extract_priority_transitions(raw, anchors)
+        elif args.conquer_observations is not None:
+            anchors = json.loads(args.conquer_observations.read_text(encoding="utf-8"))
+            report = extract_conquests(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)

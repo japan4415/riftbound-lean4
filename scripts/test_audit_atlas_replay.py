@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from audit_atlas_replay import (
     ReplayGraph, apply_manual_restorations, audit, audit_timeline, compose_observed_game,
-    extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
+    extract_conquests, extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
     extract_observed_opening, extract_paid_spells, extract_paid_units, extract_priority_transitions,
     extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
@@ -606,6 +606,35 @@ class AtlasReplayAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "every requested fact must be observable"):
             no_fact = {**action, "checks": [{"frame": 4, "after": 1, "only": ["result"]}]}
             compose_observed_game(raw, {**alignment, "segments": [no_fact]})
+        prior = {**played, "activeTurnStep": "main", "players": deepcopy(played["players"]), "log": []}
+        conqueror = prior["players"][1]["board"]
+        conqueror["battlefieldA"] = [{"id": "survivor", "cardCode": "RAD-086", "type": "unit"}]
+        after = deepcopy(prior)
+        after["players"][1]["board"]["score"] = 1
+        after["log"] = [{"id": "claim", "authorPlayerId": "p1", "actionKind": "battle",
+                         "text": "Second conquered Packed Amphitheater and scored 1."}]
+        frames[4] = {"state": prior}
+        frames[5] = {"actionType": "battlefield_conquer_confirm", "actorPlayerId": "p1", "state": after}
+        manifest = {**alignment, "battlefields": {"battlefieldA": 0},
+                    "segments": [action, {"kind": "conquer", "alignment": {"frame": 5, "afterFrame": 3}}]}
+        [conquest] = extract_conquests(raw, {**manifest, "conquests": [{"frame": 5}]})
+        self.assertEqual(conquest["answers"], [])
+        self.assertIn({"battlefieldControl": {"owner": {"n": 0}, "controller": {"n": 1}, "field": {"code": "RAD-164"}}},
+                      conquest["facts"])
+        self.assertIn({"battlefieldUnits": {"owner": {"n": 0}, "controller": {"n": 0}, "field": {"code": "RAD-164"},
+                                          "cards": []}}, conquest["facts"])
+        recorded = compose_observed_game(raw, manifest)
+        self.assertEqual(recorded["observations"][-1]["checkpoint"], 3)
+        self.assertEqual(recorded["observations"][-1]["facts"][-1], {"eventsAcrossAnswers": {
+            "afterCheckpoint": 2, "events": conquest["events"],
+        }})
+        manifest["segments"][-1]["alignment"]["afterFrame"] = 4
+        with self.assertRaisesRegex(ValueError, "afterFrame must close an earlier aligned segment"):
+            compose_observed_game(raw, manifest)
+        after["players"][1]["board"]["score"] = 2
+        with self.assertRaisesRegex(ValueError, "score may increase by the logged amount"):
+            extract_conquests(raw, {**manifest, "conquests": [{"frame": 5}]})
+        after["players"][1]["board"]["score"] = 1
         frames[-1]["actionType"] = "rewind_last_action"
         with self.assertRaisesRegex(ValueError, "compose needs the retained timeline"):
             compose_observed_game(raw, {**alignment, "segments": [action]})

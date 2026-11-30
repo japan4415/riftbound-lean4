@@ -248,6 +248,10 @@ DuelのShowdownでFocusを渡した記録やChainの解決には、`--priority-a
 
 Chainの解決では、`{"frame": 41, "prioritySeat": 0, "passes": 1}` のように、開始時のLean側の席と、それまでに連続したパスの回数を指定する。対応するのは、表向きのSpellやLegendの能力が載り、先頭の項目だけが解決されたと分かる記録。UnitやGearの能力だと分かる項目は、Chainの先頭を0として `abilityEntries` に位置を指定できる。取り込んだパスの前後でChainの順序を照合する。ログに出る承認や表示の更新も、実際のパスと対応付けられる場合に再生入力へ含める。
 
+DuelのConquer確定は `--conquer-observations ALIGNMENT.json` で取り込める。`conquests` に `{"frame": 26}` のような行を指定する。ログの得点を前後のスコアと照らし、Battlefieldの支配者と両席の残存Unitを出力する。
+
+`--compose` では `{"kind": "conquer", "alignment": {"frame": 26, "afterFrame": 23}}` のように指定する。`afterFrame` は元ログ上でConquerに先行する区間の末尾を指し、Lean側で得点が発生する手より前に対応させる。この範囲で実際にそのBattlefieldのConquerと得点が発生したことも照合する。元ログの確定操作は観測として取り込み、Focusのパスや効果の解決を通じてLeanが得点を処理する。
+
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。

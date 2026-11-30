@@ -2235,6 +2235,20 @@ def check_public_events(folder: Path, command: Callable[..., str], saved: dict, 
     span["afterCheckpoint"] = played["i"]
     inspect_game(folder, command, inputs, 1, error="event history must start at an earlier checkpoint")
 
+    steps = view["games"][0]["steps"]
+    conquered = next(step for step in steps if any(e["t"] == "scored" and e["conquer"] for e in step["events"]))
+    event = next(e for e in conquered["events"] if e["t"] == "scored" and e["conquer"])
+    battlefield = next(row["state"]["new"][str(event["battlefield"])] for row in steps[:conquered["i"] + 1]
+                       if str(event["battlefield"]) in row["state"]["new"])
+    observed_conquest = {"seat": {"n": event["player"]}, "owner": {"n": battlefield["owner"]},
+                         "field": {"code": battlefield["card"]}}
+    game["observations"] = [{"checkpoint": conquered["i"], "facts": [{"eventsInOrder": {
+        "events": [{"battlefieldConquered": observed_conquest}],
+    }}]}]
+    assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
+    observed_conquest["owner"]["n"] = 1 - battlefield["owner"]
+    inspect_game(folder, command, inputs, 1, error="public events: expected in order")
+
 
 def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, elimination: dict, bo1: dict,
               team_matches: dict[str, tuple[dict, list[int]]], penalties: dict, corrections: dict,
