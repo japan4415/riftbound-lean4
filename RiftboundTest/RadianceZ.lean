@@ -26,7 +26,7 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let (s, rival) ← put s q "RAD-088" .hand
   let powered := (addMightMod ⟨3, .turn⟩ (s.fund p 0 (chaos := 1)) returned).1
   let act (g : GameState) (who : PlayerId) (kind : ActionKind) := (step 100 g ⟨.player who, kind⟩).toOption
-  let (queued, _) ← act powered p (.activate source 0 ⟨0, [.chaos]⟩ [returned])
+  let (queued, _) ← act powered p (.activate source 0 ⟨0, [.chaos], none⟩ [returned])
   let (passed, _) ← act queued p .pass
   let (offering, _) ← act passed q .pass
   let (choosing, _) ← act offering p (.decide true)
@@ -58,10 +58,14 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let z := Zone.player p .trash
   let (queued, _) ← (step 100 (s.fund p 8 (order := 2))
     ⟨.player p, .playCard spell ⟨8, [.order, .order]⟩ []⟩).toOption
+  let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
+  let (opening, _) ← applyDeclaredAction passed ⟨.player s.you, .pass⟩
+  let (running, _) ← workStep opening
+  let .run _ _ _ program :: _ := running.pending | none
   let nonePlayed := settleChain { yes := false } 50 queued
   let done := settleChain { obj := (· == gear) } 50 queued
   let arrived ← done.inPlay.find? (fun id => (done.cardDef? id).any (·.id == ⟨"RAD-024"⟩))
-  return (done.obj? arrived).any (·.loc.isSome) &&
+  return program.observedWorkSupported && (done.obj? arrived).any (·.loc.isSome) &&
     [gear, a, b, c].all (nonePlayed.zone z).contains &&
     ([gear, a, b, c].filter (fun id => !(done.zone z).contains id)).length == 3 &&
     (done.zone z).contains expensive && (done.zone z).contains cheaperSpell &&
