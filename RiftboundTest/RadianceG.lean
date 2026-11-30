@@ -36,6 +36,36 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     (changed.zone (.player p .trash)).length == (otherTurn.zone (.player p .trash)).length + 1 &&
     changed.drawLog.contains (p, otherTurn.turn)
 
+-- Playing a Hidden gear above a Spell queues both triggers before the next Chain pass.
+#guard radianceCase fun s => do
+  let p := s.me
+  let q := s.you
+  let field := s.bf0
+  let (s, _) ← put s p "RAD-153" .legendZone
+  let (s, gear) ← put s p "SFD-139" .hidden
+  let (s, _) ← putAt s p "RAD-103" field
+  let (s, spell) ← put s q "OGN-209" .hand
+  let board := ((s.control p field).rich q).modObj gear
+    (fun o => { o with hiddenAt := some field, hiddenTurn := some (s.turn - 1) })
+  let board := { board with active := some q, pending := [.priority q] }
+  let act (state : GameState) (seat : PlayerId) (kind : ActionKind) :=
+    (step 100 state ⟨.player seat, kind⟩).toOption.map Prod.fst
+  let cull ← act board q (.playCard spell ⟨2, [.order]⟩ [])
+  let focus ← act cull q .pass
+  let reveal ← (legalActions focus).find? fun a => a.actor == .player p && match a.kind with
+    | .activate source index _ [] [] none none none => source == gear &&
+      (focus.activationAt gear index).any (fun (_, ability) => match ability with
+        | .activated costs _ _ _ => costs.contains .fromHidden
+        | _ => false)
+    | _ => false
+  let declared ← act focus p reveal.kind
+  let passed ← act declared p .pass
+  let held ← act passed q .pass
+  let .triggerOrder controller first more _ _ :: _ := held.pending | none
+  return controller == p && (first :: more).length == 2 &&
+    (first :: more).any (·.card == ⟨"RAD-153"⟩) && (first :: more).any (·.card == ⟨"SFD-139"⟩) &&
+    ((held.zone .chain).filterMap fun id => (held.cardDef? id).map (·.id)) == [⟨"OGN-209"⟩]
+
 -- Academy pays its actual hiding player only at this Battlefield, regardless of the card's owner.
 #guard radianceCase fun s => do
   let p := s.me
