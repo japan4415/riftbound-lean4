@@ -1145,16 +1145,20 @@ def actor_main_boards(graph: ReplayGraph, states: list[dict], actor: str, seats:
 
 def actor_log_entry(graph: ReplayGraph, actor: str, before: dict, after: dict, label: str,
                     kind: str = "resource", *, ending: str | None = None) -> str:
-    previous = {entry.get("id") for row in graph.array(before.get("log")) or []
-                if (entry := graph.object(row)) and isinstance(entry.get("id"), str)}
-    records = [entry.get("text") for row in graph.array(after.get("log")) or []
-               if (entry := graph.object(row)) and isinstance(entry.get("id"), str) and entry["id"] not in previous
-               and entry.get("authorPlayerId") == actor and entry.get("actionKind") == kind]
+    records = actor_log_messages(graph, actor, before, after, kind)
     if ending is not None:
         records = [text for text in records if isinstance(text, str) and text.endswith(ending)]
     if len(records) != 1 or not isinstance(records[0], str):
         raise ValueError(f"{label}: expected one new {kind} log entry from the actor")
     return records[0]
+
+
+def actor_log_messages(graph: ReplayGraph, actor: str, before: dict, after: dict, kind: str) -> list:
+    previous = {entry.get("id") for row in graph.array(before.get("log")) or []
+                if (entry := graph.object(row)) and isinstance(entry.get("id"), str)}
+    return [entry.get("text") for row in graph.array(after.get("log")) or []
+            if (entry := graph.object(row)) and isinstance(entry.get("id"), str) and entry["id"] not in previous
+            and entry.get("authorPlayerId") == actor and entry.get("actionKind") == kind]
 
 
 def logged_rune_payment(record: str, label: str, surplus: int = 0, *, gold: bool = False) -> tuple[int, Counter]:
@@ -2429,6 +2433,157 @@ def extract_conquests(raw: object, anchors: object) -> list[dict]:
     return report
 
 
+def check_death_annotations(graph: ReplayGraph, keys: TimelineKeys, before: dict, after: dict,
+                            removed: set[str], label: str) -> None:
+    old_arrows, new_arrows = (graph.object(state.get("targetArrowsByPlayer")) or {} for state in (before, after))
+    if keys.key(old_arrows) == keys.key(new_arrows) and keys.key(before.get("chainEntries")) == keys.key(after.get("chainEntries")):
+        return
+    surviving, cleared_chain = {}, set()
+    for actor, refs in old_arrows.items():
+        arrows = graph.array(refs)
+        if arrows is None:
+            raise ValueError(f"{label}: the source target arrows must identify their targets")
+        keep = []
+        for ref in arrows:
+            arrow = graph.object(ref) or {}
+            target = arrow.get("targetCardId")
+            if arrow.get("targetAnchor") == "board" and isinstance(target, str) and target in removed:
+                identity = arrow.get("sourceCardId")
+                if arrow.get("sourceAnchor") == "chain" and isinstance(identity, str):
+                    cleared_chain.add(identity)
+            else:
+                keep.append(ref)
+        if keep:
+            surviving[actor] = keep
+    if keys.key(surviving) != keys.key(new_arrows):
+        raise ValueError(f"{label}: the source may only clear arrows to the removed Units")
+    old_chain, new_chain = (graph.array(state.get("chainEntries")) or [] for state in (before, after))
+    if len(old_chain) != len(new_chain):
+        raise ValueError(f"{label}: the Trash move must preserve the Chain items")
+    for old_ref, new_ref in zip(old_chain, new_chain, strict=True):
+        if keys.key(old_ref) == keys.key(new_ref):
+            continue
+        old = graph.object(old_ref) or {}
+        identity = old.get("id")
+        if (not isinstance(identity, str) or identity not in cleared_chain
+                or old.get("passesShowdownFocusOnResolution") is not True
+                or keys.key({**old, "passesShowdownFocusOnResolution": False}) != keys.key(new_ref)):
+            raise ValueError(f"{label}: the Trash move must preserve the Chain items")
+
+
+def battlefield_death_frame(graph: ReplayGraph, frames: list, position: int, seats: dict[int, int],
+                            lanes: dict[str, int], catalog: ObservationCardCatalog,
+                            keys: TimelineKeys) -> tuple[str, int, list[dict]]:
+    label = f"RiftAtlas Battlefield deaths at frame {position}"
+    frame = graph.object(frames[position]) or {}
+    actor = frame.get("actorPlayerId")
+    before, after = (frame_state(graph, frames, i) for i in (position - 1, position))
+    players, updated = (seat_players(graph, state) for state in (before, after))
+    mapped = mapped_player_ids(players, seats)
+    turn = before.get("turnNumber")
+    annotations = {"log", "updatedAt", "players", "targetArrowsByPlayer", "chainEntries"}
+    if (frame.get("actionType") != "move_cards_to_trash_batch" or not isinstance(actor, str) or actor not in mapped
+            or set(players) != set(seats) or set(updated) != set(seats) or len(mapped) != len(seats)
+            or not natural(turn) or (before.get("phase"), before.get("activeTurnStep")) != ("in_game", "main")
+            or keys.key({k: v for k, v in before.items() if k not in annotations})
+            != keys.key({k: v for k, v in after.items() if k not in annotations})):
+        raise ValueError(f"{label}: expected a Trash move that preserves the source turn and timing")
+    seat = mapped[actor]
+    source = next(owner for owner, target in seats.items() if target == seat)
+    old, new = (recorded_board(graph, state, label) for state in (before, after))
+    lost = {identity: old[identity] for identity in old.keys() - new.keys()}
+    columns = {column for _, column, _ in lost.values()}
+    if (len(columns) != 1 or not new.keys() <= old.keys()
+            or any(owner != source or not visible_card_type(card, "unit") for owner, _, card in lost.values())):
+        raise ValueError(f"{label}: the frame must remove only visible Units from one Battlefield")
+    [column] = columns
+    for identity, actual in new.items():
+        if old[identity] == actual:
+            continue
+        owner, site, previous = old[identity]
+        host = previous.get("attachedToCardId")
+        card = actual[2]
+        if (not isinstance(host, str) or host not in lost or not visible_card_type(previous, "gear")
+                or (owner, site) != actual[:2] or card.get("attachedToCardId") is not None
+                or {k: v for k, v in previous.items() if k != "attachedToCardId"}
+                != {k: v for k, v in card.items() if k != "attachedToCardId"}):
+            raise ValueError(f"{label}: only Gear detached from a removed Unit may change on the Board")
+    check_death_annotations(graph, keys, before, after, set(lost), label)
+    if column not in lanes:
+        raise ValueError(f"{label}: the Battlefield column needs a source owner mapping")
+    field, name = selected_field(graph, players, seats, lanes[column], catalog, label)
+    old_board, new_board = (graph.object(rows[source].get("board")) or {} for rows in (players, updated))
+    prior, trash = (source_zone(graph, board, "trash", label) for board in (old_board, new_board))
+    incoming, deaths, names = set(), [], Counter()
+    for identity, (_, _, card) in lost.items():
+        token = token_code(catalog, card)
+        code = token or catalog.identify(card)
+        title = card.get("name")
+        if code is None or not isinstance(title, str):
+            raise ValueError(f"{label}: a removed Unit needs a catalog identity and name")
+        if identity in trash:
+            if identity in prior or not visible_card_type(trash[identity], "unit") or (
+                    catalog.identify(trash[identity]) or token_code(catalog, trash[identity])) != code:
+                raise ValueError(f"{label}: the same identified Unit must arrive in Trash")
+            incoming.add(identity)
+        elif token is None:
+            raise ValueError(f"{label}: a physical Unit must appear in Trash")
+        names[title] += 1
+        deaths.append({"battlefieldUnitDied": {**field, "controller": {"n": seat}, "card": {"code": code}}})
+    if trash.keys() - prior.keys() != incoming or any(trash.get(k) != v for k, v in prior.items()):
+        raise ValueError(f"{label}: the frame must preserve the other Trash cards")
+    for player in players:
+        old_player, new_player = players[player], updated[player]
+        old_b, new_b = (graph.object(row.get("board")) or {} for row in (old_player, new_player))
+        expected = old_b
+        if player == source:
+            changed = (column, "trash")
+            expected = {k: v for k, v in old_b.items() if k not in changed}
+            expected.update({k: new_b[k] for k in changed if k in new_b})
+        if (keys.key(expected) != keys.key(new_b)
+                or keys.key({**old_player, "board": new_player.get("board")}) != keys.key(new_player)):
+            raise ValueError(f"{label}: the frame must leave the other player fields and zones unchanged")
+    found = Counter()
+    for log in actor_log_messages(graph, actor, before, after, "trash"):
+        match = re.fullmatch(rf".+ moved (.+) from {re.escape(name)} to trash\.", log) if isinstance(log, str) else None
+        if match is None:
+            raise ValueError(f"{label}: the Trash log must name each removed Unit and its Battlefield")
+        found[match[1]] += 1
+    if found != names:
+        raise ValueError(f"{label}: the Trash log must identify all removed Units, including copies")
+    return column, turn, sorted(deaths, key=lambda death: death["battlefieldUnitDied"]["card"]["code"])
+
+
+def extract_battlefield_deaths(raw: object, anchors: object) -> list[dict]:
+    graph = ReplayGraph(raw)
+    frames = graph.frames()
+    if not isinstance(anchors, dict):
+        raise ValueError("the alignment must be a JSON object")
+    seats = source_seats(anchors)
+    lanes = source_battlefield_zones(anchors, seats)
+    requests = anchors.get("deaths")
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("the alignment needs at least one group of Battlefield deaths")
+    catalog, keys = observation_card_catalog(), TimelineKeys(graph)
+    report, used = [], set()
+    for request in requests:
+        indices = request.get("frames") if isinstance(request, dict) else None
+        if (not isinstance(indices, list) or not indices or not all(natural(i) and 0 < i < len(frames) for i in indices)
+                or indices != list(range(indices[0], indices[-1] + 1)) or used.intersection(indices)):
+            raise ValueError("Battlefield death groups need distinct consecutive frames")
+        used.update(indices)
+        seen, events = set(), []
+        for index in indices:
+            column, turn, victims = battlefield_death_frame(graph, frames, index, seats, lanes, catalog, keys)
+            seen.add((column, turn))
+            events.extend(victims)
+        if len(seen) != 1:
+            raise ValueError("one group of deaths must use the same Battlefield and turn")
+        report.append({"frames": indices, "source": f"RiftAtlas Battlefield deaths at frames {indices[0]}–{indices[-1]}",
+                       "answers": [], "facts": [], "deaths": events})
+    return report
+
+
 def compose_answers(value: object, label: str) -> list[dict]:
     if (not isinstance(value, list) or any(not isinstance(answer, dict) or len(answer) != 1
                                           or "unknown" in answer for answer in value)):
@@ -2446,6 +2601,7 @@ def compose_segment(raw: object, anchors: dict, segment: dict) -> tuple[int | No
         "equip": ("plays", extract_equips), "endTurn": ("turns", extract_end_turns),
         "priority": ("transitions", extract_priority_transitions),
         "conquer": ("conquests", extract_conquests),
+        "battlefieldDeaths": ("deaths", extract_battlefield_deaths),
     }
     if not isinstance(kind, str) or kind not in extractors or not isinstance(alignment := segment.get("alignment"), dict):
         raise ValueError("each source segment needs a supported kind and its alignment or frame range")
@@ -2476,7 +2632,7 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
     seats = source_seats(anchors)
     catalog = observation_card_catalog()
     answers, observations, mapping, gaps = script["answers"], [], [], []
-    boundaries = {}
+    boundaries, death_checks = {}, []
 
     def observe(checkpoint, source, facts):
         if facts:
@@ -2534,6 +2690,12 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
             answers.extend(report["answers"])
             answers.extend(settle)
             facts = report["facts"]
+            if deaths := report.get("deaths"):
+                after_frame = segment["alignment"].get("afterFrame")
+                checked_at = segment["alignment"].get("checkedAtFrame", end)
+                if not natural(after_frame) or after_frame >= start or not natural(checked_at) or checked_at < end:
+                    raise ValueError(f"{label}: a death observation needs an earlier afterFrame and a closing checkedAtFrame")
+                death_checks.append((report["source"], after_frame, checked_at, deaths))
             if events := report.get("events"):
                 after_frame = segment["alignment"].get("afterFrame")
                 earlier = boundaries.get(after_frame) if natural(after_frame) else None
@@ -2563,6 +2725,17 @@ def compose_observed_game(raw: object, anchors: object) -> dict:
 
     if next_frame < len(frames):
         gap(next_frame, len(frames) - 1, "no replay answers aligned", [])
+    death_windows = {}
+    for label, earlier, later, deaths in death_checks:
+        start, end = boundaries.get(earlier), boundaries.get(later)
+        if start is None or end is None or start >= end:
+            raise ValueError(f"{label}: the death observation must span aligned boundaries and at least one answer")
+        for identity in {json.dumps(record, sort_keys=True) for record in deaths}:
+            spans = death_windows.setdefault(identity, [])
+            if any(start < prior_end and prior_start < end for prior_start, prior_end in spans):
+                raise ValueError(f"{label}: group repeated copies in one death observation or use separate answer windows")
+            spans.append((start, end))
+        observe(end, label, [{"eventsAcrossAnswersUnordered": {"afterCheckpoint": start, "events": deaths}}])
     return {**script, "observations": observations, "sourceSegments": mapping, "gapCandidates": gaps}
 
 
@@ -2596,6 +2769,8 @@ def main() -> None:
                          help="extract recorded Showdown passes and visible Chain resolutions")
     options.add_argument("--conquer-observations", type=Path, metavar="ALIGNMENT.json",
                          help="extract recorded Conquer control, points and surviving Units")
+    options.add_argument("--battlefield-deaths", type=Path, metavar="ALIGNMENT.json",
+                         help="extract recorded Units removed from a Battlefield into Trash")
     options.add_argument("--timeline", action="store_true", help="trace the source's Rewind and Forward frames")
     options.add_argument("--retained-replay", action="store_true", help="export the replay after applying Rewind and Forward")
     parser.add_argument("--manual-restorations", type=Path, metavar="ALIGNMENT.json",
@@ -2644,6 +2819,9 @@ def main() -> None:
         elif args.conquer_observations is not None:
             anchors = json.loads(args.conquer_observations.read_text(encoding="utf-8"))
             report = extract_conquests(raw, anchors)
+        elif args.battlefield_deaths is not None:
+            anchors = json.loads(args.battlefield_deaths.read_text(encoding="utf-8"))
+            report = extract_battlefield_deaths(raw, anchors)
         elif args.timeline or args.retained_replay:
             graph = ReplayGraph(raw)
             timeline = audit_timeline(graph)

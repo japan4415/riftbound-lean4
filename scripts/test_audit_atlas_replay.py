@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from audit_atlas_replay import (
     ReplayGraph, apply_manual_restorations, audit, audit_timeline, compose_observed_game,
-    extract_conquests, extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
+    extract_battlefield_deaths, extract_conquests, extract_end_turns, extract_equips, extract_hides, extract_mulligan_answers, extract_observations,
     extract_observed_opening, extract_paid_spells, extract_paid_units, extract_priority_transitions,
     extract_shuffle_candidates, extract_standard_moves, retained_replay,
 )
@@ -671,6 +671,37 @@ class AtlasReplayAuditTest(unittest.TestCase):
         last["log"].pop()
         with self.assertRaisesRegex(ValueError, "expected one new turn log entry"):
             extract_end_turns(raw, anchors)
+
+    def test_battlefield_deaths_keep_duplicate_units_and_validate_detached_gear(self):
+        victims = [{"id": name, "type": "unit", "cardCode": "RAD-086", "name": "K'Sante, Courageous"}
+                   for name in ("first", "second")]
+        gear = {"id": "boots", "type": "gear", "cardCode": "SFD-133", "attachedToCardId": "first"}
+        active = {"id": "p0", "seat": 0, "selectedBattlefield": "Packed Amphitheater",
+                  "board": {"battlefieldA": [*victims, gear], "trash": []}}
+        rival = {"id": "p1", "seat": 1, "board": {}}
+        before = {"players": [active, rival], "phase": "in_game", "activeTurnStep": "main",
+                  "turnNumber": 4, "activeTurnPlayerId": "p0", "log": []}
+        detached = {key: value for key, value in gear.items() if key != "attachedToCardId"}
+        last = {**active, "board": {"battlefieldA": [detached], "trash": victims}}
+        logs = [{"id": str(i), "actionKind": "trash", "authorPlayerId": "p0",
+                 "text": "First moved K'Sante, Courageous from Packed Amphitheater to trash."} for i in (1, 2)]
+        after = {**before, "players": [last, rival], "log": logs}
+        raw = {"format": "riftatlas-replay", "version": 1, "replay": {"frames": [
+            {"state": before}, {"actionType": "move_cards_to_trash_batch", "actorPlayerId": "p0", "state": after},
+        ]}}
+        anchors = {"seats": [{"source": n, "target": n} for n in (0, 1)], "battlefields": {"battlefieldA": 0},
+                   "deaths": [{"frames": [1]}]}
+        [result] = extract_battlefield_deaths(raw, anchors)
+        event = {"battlefieldUnitDied": {"controller": {"n": 0}, "owner": {"n": 0}, "field": {"code": "RAD-164"},
+                                         "card": {"code": "RAD-086"}}}
+        self.assertEqual(result["deaths"], [event, event])
+        detached["attachedToCardId"] = "other-host"
+        with self.assertRaisesRegex(ValueError, "only Gear detached from a removed Unit may change"):
+            extract_battlefield_deaths(raw, anchors)
+        del detached["attachedToCardId"]
+        logs.pop()
+        with self.assertRaisesRegex(ValueError, "all removed Units, including copies"):
+            extract_battlefield_deaths(raw, anchors)
 
     def test_showdown_pass_binds_passer_and_battlefield_before_the_answer(self):
         seats = [{"source": n, "target": n} for n in (0, 1)]

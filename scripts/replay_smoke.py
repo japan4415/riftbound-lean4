@@ -2248,6 +2248,12 @@ def check_public_events(folder: Path, command: Callable[..., str], saved: dict, 
     assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
     observed_conquest["owner"]["n"] = 1 - battlefield["owner"]
     inspect_game(folder, command, inputs, 1, error="public events: expected in order")
+    observed_conquest["owner"]["n"] = battlefield["owner"]
+    unordered = {"afterCheckpoint": conquered["i"] - 1, "events": [{"battlefieldConquered": observed_conquest}]}
+    game["observations"][0]["facts"] = [{"eventsAcrossAnswersUnordered": unordered}]
+    assert inspect_game(folder, command, inputs, 1)["checkedObservations"] == 1
+    unordered["events"] *= 2
+    inspect_game(folder, command, inputs, 1, error="expected occurrences in any order")
 
 
 def check_cli(folder: Path, saved: dict, setup: dict, group_move: dict, elimination: dict, bo1: dict,

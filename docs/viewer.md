@@ -252,6 +252,10 @@ DuelのConquer確定は `--conquer-observations ALIGNMENT.json` で取り込め�
 
 `--compose` では `{"kind": "conquer", "alignment": {"frame": 26, "afterFrame": 23}}` のように指定する。`afterFrame` は元ログ上でConquerに先行する区間の末尾を指し、Lean側で得点が発生する手より前に対応させる。この範囲で実際にそのBattlefieldのConquerと得点が発生したことも照合する。元ログの確定操作は観測として取り込み、Focusのパスや効果の解決を通じてLeanが得点を処理する。
 
+BattlefieldからTrashへ移ったUnitは `--battlefield-deaths ALIGNMENT.json` で取り込める。`deaths` には `{"frames": [78, 79]}` のように、同じターン、同じBattlefieldの連続した記録を指定する。物理カードの識別子とTrashの変化を照合する。トークンは盤面から消え、Trashへ移したログが残る場合も取り込める。
+
+`--compose` では `kind` を `battlefieldDeaths` にし、`alignment` に `frames` と、撃破より前に対応する区間末尾の `afterFrame` を指定する。元ログで先にTrash移動が記録されている場合は、Lean側で撃破が起きる後の区間末尾を `checkedAtFrame` に指定できる。照合では、Battlefield、支配者、カードコード、同名カードの枚数を確認する。同じカードの撃破が一つの区間に複数ある場合は、同じ観測にまとめる。
+
 Mainで手札のSpellを空のChainに置く場合には、`--paid-spell-answers ALIGNMENT.json` を使える。`plays` の各行に `paymentFrame`、`declarationFrame`、Rune Deckの向き `top`、宣言時の `choice` を指定する。`paymentFrame` は宣言直前の `payment_batch`、または宣言まで連続する `rune_batch` の先頭を指す。ログのExhaustやRecycleを場のRuneとRune Deckの変化に照らし、個別に記録された操作は元の順で出力する。支払ったPowerはドメインごとの枚数で照合する。`facts` はSpellを宣言した直後のRuneとChainの照合に使える。
 
 対象は `targets` に入力するか、宣言直後に対象矢印が連続して記録されていれば `"targetFrames": [27]` のように指定する。矢印からはBaseやBattlefieldの表向きの対象を読み取れる。Battlefieldの列は、アラインメントの `"battlefields": {"battlefieldB": 1}` のように元記録上の所有席へ対応付ける。同じカードが同じ状態で並ぶ場合、Leanではいずれかの合法なコピーを選ぶ推定になる。対象なしで選択肢もないSpellなら `"targets": []` と `"choice": "plain"` を使う。

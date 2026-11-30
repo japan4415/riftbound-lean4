@@ -131,6 +131,8 @@ inductive ReplayPublicEvent where
   | died (controller : PlayerId)
   /-- The card or token with this code died under this seat's control. -/
   | diedCard (controller : PlayerId) (card : CardId)
+  /-- A visible Unit died at the Battlefield identified by its selecting seat and card code. -/
+  | battlefieldUnitDied (controller owner : PlayerId) (field card : CardId)
   /-- This seat's Spell was credited with killing at least one Unit. -/
   | killedBySpell (seat : PlayerId)
   /-- The seat burned out. -/
@@ -159,8 +161,24 @@ private def visibleBoardEventCard (s : GameState) (id : ObjId) : Bool :=
   | some .battlefieldZone => true
   | _ => false
 
+/-- A removed token has no Trash object to retain its site. Use its original site only when
+the movement to Trash was directly from that unchanged token. -/
+private def tokenAtDeath (before : Option GameState) (events : List Event) (target : ObjId) : Option Object := do
+  let earlier ← before
+  let original ← events.findSome? fun
+    | .moved old next (.player _ .trash) => if next == target then some old else none
+    | _ => none
+  let token ← earlier.obj? original
+  let .token _ := token.kind | none
+  guard (earlier.locate original == some .battlefieldZone && earlier.isUnit original)
+  guard (!events.any (fun
+    | .standardMoved id _ | .recalled id => id == original || id == target
+    | .moved old next _ => (old == original && next != target) || next == original
+    | _ => false))
+  return token
+
 private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option GameState)
-    (moves : List (ObjId × ObjId)) : Event → Option ReplayPublicEvent
+    (moves : List (ObjId × ObjId)) (events : List Event) : Event → Option ReplayPublicEvent
   | .drew p => some (.drew p)
   | .discarded p .. => some (.discarded p)
   | .recycled p => some (.recycled p)
@@ -180,7 +198,17 @@ private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option Gam
   | .damaged target amount =>
     some ((replayEventCard s before moves target).elim (.damaged amount) (fun card => .damagedCard card amount))
   | .died target controller =>
-    some ((replayEventCard s before moves target).elim (.died controller) (.diedCard controller))
+    let onBattlefield := do
+      let unit ← (do
+        let some (.player _ .trash) := s.locate target | none
+        guard (s.isUnit target)
+        s.obj? target) <|> tokenAtDeath before events target
+      let field ← unit.loc
+      guard (s.locate field == some .battlefieldZone)
+      let battlefield ← s.obj? field
+      return ReplayPublicEvent.battlefieldUnitDied controller battlefield.owner
+        (← battlefield.kind.cardId?) (← unit.kind.cardId?)
+    onBattlefield <|> some ((replayEventCard s before moves target).elim (.died controller) (.diedCard controller))
   | .killedBySpell p => some (.killedBySpell p)
   | .burnedOut p => some (.burnedOut p)
   | .pointsGained p n => some (.pointsGained p n)
@@ -195,12 +223,13 @@ private def ReplayPublicEvent.ofEngineEvent (s : GameState) (before : Option Gam
 def ReplayPublicEvent.observe (s : GameState) (before : Option GameState) (events : List Event) :
     List ReplayPublicEvent :=
   let moves := events.filterMap (fun | .moved old new _ => some (old, new) | _ => none)
-  events.filterMap (ReplayPublicEvent.ofEngineEvent s before moves)
+  events.filterMap (ReplayPublicEvent.ofEngineEvent s before moves events)
 
 private def ReplayPublicEvent.covers (actual expected : ReplayPublicEvent) : Bool :=
   match actual, expected with
   | .playedCardCode p _, .playedCard q | .playedTokenCode p _, .playedToken q |
-    .diedCard p _, .died q => p == q
+    .diedCard p _, .died q | .battlefieldUnitDied p .., .died q => p == q
+  | .battlefieldUnitDied p _ _ card, .diedCard q expected => p == q && card == expected
   | .banishedCardCode p owner _, .banished q expectedOwner => p == q && owner == expectedOwner
   | .damagedCard _ actual, .damaged expected => actual == expected
   | _, _ => actual == expected
@@ -251,7 +280,7 @@ def ReplayOccurrence.capture (s : GameState) (before : GameState) (events : List
     let (disclosure, remaining) := match pending with
       | first :: rest => if first.eventIndex == index then (some first, rest) else (none, pending)
       | [] => (none, [])
-    let publicEvent := ReplayPublicEvent.ofEngineEvent s (some before) moves event
+    let publicEvent := ReplayPublicEvent.ofEngineEvent s (some before) moves events event
     (remaining, if publicEvent.isSome || disclosure.isSome then
       ⟨publicEvent, disclosure⟩ :: newest else newest)) (disclosures, [])
   newest.reverse
@@ -313,6 +342,8 @@ inductive ReplayObservationFact where
   | eventsInOrder (events : List ReplayPublicEvent)
   /-- These public events occurred in order after the given earlier checkpoint, up to this one. -/
   | eventsAcrossAnswers (afterCheckpoint : Nat) (events : List ReplayPublicEvent)
+  /-- These exact public events occurred after the checkpoint, in any order and with multiplicity. -/
+  | eventsAcrossAnswersUnordered (afterCheckpoint : Nat) (events : List ReplayPublicEvent)
   /-- These public reveals and private looks occurred in order during this answer. -/
   | disclosuresInOrder (disclosures : List ReplayObservedDisclosure)
   /-- These public reveals and private looks occurred after the given checkpoint, up to this one. -/
@@ -322,7 +353,7 @@ inductive ReplayObservationFact where
 deriving DecidableEq, Repr, ToJson, FromJson
 
 private def ReplayObservationFact.historyStart? : ReplayObservationFact → Option Nat
-  | .eventsAcrossAnswers after _ | .disclosuresAcrossAnswers after _ |
+  | .eventsAcrossAnswers after _ | .eventsAcrossAnswersUnordered after _ | .disclosuresAcrossAnswers after _ |
     .eventsAndDisclosuresInOrder after _ => some after
   | _ => none
 
@@ -722,6 +753,11 @@ private def ReplayObservationFact.check (fact : ReplayObservationFact) (s : Game
     let some actual := history.publicEventsAfter after
       | throw s!"event history after checkpoint {after} is unavailable"
     checkPublicEventOrder s!"public events after checkpoint {after}" expected actual
+  | .eventsAcrossAnswersUnordered after expected =>
+    let some actual := history.publicEventsAfter after
+      | throw s!"event history after checkpoint {after} is unavailable"
+    unless expected.all (fun event => decide (expected.count event <= actual.count event)) do
+      throw s!"public events after checkpoint {after}: expected occurrences in any order {toJson expected}"
   | .disclosuresInOrder expected => checkDisclosureOrder s expected disclosures
   | .disclosuresAcrossAnswers after expected =>
     let some actual := history.disclosuresAfter after
