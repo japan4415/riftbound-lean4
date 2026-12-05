@@ -166,6 +166,8 @@ inductive Prim where
   /-- Burn from your Main Deck and fire the linked reflexive ability for each Unit burned
   (CR 388-389, 441). -/
   | burnWithUnitTrigger (n : Amount) (idx : Nat)
+  /-- A completed Move supplies its Unit and destination to a reflexive ability (CR 388-389). -/
+  | linkMovedUnit (unit : Selector) (idx : Nat)
   /-- Look at the top cards of the Main Deck and recycle some. -/
   | predict (n : Amount)
   /-- Copy an object. -/
@@ -424,6 +426,8 @@ inductive TriggerEvent where
   | linkedDiscardType
   /-- A Unit was killed by the linked damage instruction (CR 389, 429.5). -/
   | linkedDamageKill
+  /-- A linked Move completed with a Unit at its destination (CR 388-389). -/
+  | linkedMove
   /-- A point of the turn comes. -/
   | at_ (t : Timing)
   /-- A linked instruction played a group of Unit tokens (CR 388-389). -/

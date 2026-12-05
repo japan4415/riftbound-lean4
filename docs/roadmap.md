@@ -2802,3 +2802,11 @@ Showdown の中で、Focus を持つプレイヤーは、pass だけでなく、
 - **仕組み**: `TurnEffect.saveOnce`（そのユニットに付ける印）と `saveUsed`（救ったことの印）を足した。`deathSaver` は、`saveOnce` があって、まだ `saveUsed` が無いユニットを、Soraka と同じ形（`some none`）で救う。救うと、ユニットは、ダメージが消え、exhausted になり、Base に戻る。`saveUnit` は、救ったあとに `saveUsed` を残す（`saveUnitCore` に、印を足した）。Cleanup の Base で治す枝にも、同じ印を足した。終了性の証明は、`pot` を `saveUnitCore` について示し、`saveUnit` の `pot` は、印を足しても変わらない、で通した。
 - **直したカード**: Tactical Retreat（ユニットは、死なない。Deathknell は働かず、トークンも消えず、同じユニットのまま。2 回目に死ぬときは、死ぬ）。
 - **まだのもの**: Altar of Blood（「3 Power を払って、治して、exhaust して、Recall する」。払うかを選ぶので、死ぬ瞬間の純粋な関数（`deathSaver`）では扱えない）。いまは、死んでから、3 Power を払って戻る近似のまま。
+
+### Dragon's Rage の作り直し（2026-12-05）: 2 体目の対象を、移動後の応答で選ぶ
+
+- **本文**: 公式の Origins エラッタ（2025-10-28）の "Move an enemy unit. Then do this: Choose another enemy unit at its destination. They deal damage equal to their Mights to each other." に合わせた。`Then do this:` は Reflexive Trigger である（CR 388.1-388.2）。2 体目の対象は、移動の解決後に別の Chain item として選ぶ（CR 389.1、355.5.b）。移動先は Spell の確定時に選ぶ（CR 355.4）。
+- **IR**: `Prim.linkMovedUnit`（移動した Unit と、宣言した移動先を Reflexive Trigger に渡す）、`Filter.atEventLocation`（Base も含む正確な場所）、`TriggerEvent.linkedMove`、`Event.movedUnitFor` を足した。`itemFrames` は、この Trigger の選んだ target を先頭、subject（移動した Unit）を最後の slot に置く。
+- **メタデータ**: 公式のカード画像に合わせて `signature` と `[.own]` を付けた。`scripts/normalize.py` の `TEXT_ERRATA` と `ORIGINS_PRINT_METADATA` に OGN-258 を足した。
+- **テスト**: 2 体目を移動後の別の応答で選ぶ、移動先が空なら 2 体目を選べない、移動が Negated ならダメージを与え合わない、FFA で解決前にコントロールが変わったら新しい支配者の Base へ Recall する、を確認した。
+- **残る解釈**: 移動が Negated のときに Reflexive Trigger を作らない（[ir-gaps.md](ir-gaps.md) §4）。シナリオテストは通るが、`db_fullProgramWorkSupported`（`RiftboundCards/AttachmentWork.lean`）が `Prim.linkMovedUnit` をまだ `Effect.observedWorkSupported` に含めていないため、`full` にはせず `drafted` のままにした。

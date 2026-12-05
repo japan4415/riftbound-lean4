@@ -7620,6 +7620,7 @@
    "mightBonus": null,
    "name": "Dragon's Rage",
    "power": 1,
+   "powerOwn": true,
    "printings": [
     "OGN-258/298"
    ],
@@ -7627,11 +7628,14 @@
     "OGN"
    ],
    "subtitle": "Lee Sin",
+   "supertypes": [
+    "signature"
+   ],
    "tags": [
     "Lee Sin"
    ],
    "text": [
-    "Move an enemy unit. Then choose another enemy unit at its destination. They deal damage equal to their Mights to each other."
+    "Move an enemy unit. Then do this: Choose another enemy unit at its destination. They deal damage equal to their Mights to each other."
    ],
    "textVariants": 1,
    "types": [

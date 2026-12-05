@@ -439,6 +439,13 @@ def GameState.moveBlockedFor (s : GameState) (actor : PlayerId) (unit : ObjId) :
   s.turnFx.any (fun f => f.turn == s.turn && f.target == some unit &&
     (f.kind == .cannotMove || (f.kind == .cannotMoveByPlayer && f.who == actor)))
 
+/-- A Unit's current physical Base or Battlefield. -/
+def GameState.boardLocationOf (s : GameState) (id : ObjId) : Option BoardLocation :=
+  match s.locate id with
+  | some (.player seat .base) => some (.base seat)
+  | some .battlefieldZone => ((s.obj? id).bind (·.loc)).map .battlefield
+  | _ => none
+
 /-- Whether the object has the property, for the properties that are understood. `self` is the
 object the effect belongs to. -/
 def Filter.holds (s : GameState) (self : ObjId) (env : Env) (id : ObjId) : Filter → Option Bool
@@ -503,6 +510,7 @@ def Filter.holds (s : GameState) (self : ObjId) (env : Env) (id : ObjId) : Filte
     let location := if (s.cardDef? id).any (·.hasType .battlefield) then some id
       else (s.obj? id).bind (·.loc)
     some (location.any fields.contains)
+  | .atEventLocation recorded => some (recorded.any (fun place => s.boardLocationOf id == some place))
   | .atShowdown =>
     some ((s.obj? id).any (fun o => s.pending.any (fun f =>
       match f with
@@ -1595,15 +1603,18 @@ def Choice.candidates (s : GameState) (p : PlayerId) (self : ObjId) (c : Choice)
 
 /-- Fix a trigger's references to the groups and locations from the event that produced it
 (CR 383, 477.3.b). -/
-def Choice.withTriggerEvent (fields : Option (List ObjId)) (objects : List ObjId) : Choice → Choice
+def Choice.withTriggerEvent (fields : Option (List ObjId)) (objects : List ObjId)
+    (location : Option BoardLocation := none) : Choice → Choice
   | .target q side place fs => .target q side place (replaceAll fs)
   | choice => choice
 where
   replace : Filter → Filter
     | .atEventBattlefield previous => .atEventBattlefield (fields <|> previous)
+    | .atEventLocation previous => .atEventLocation (location <|> previous)
     | .inTriggerGroup _ => .inTriggerGroup objects
     | .not f => .not (replace f)
     | .either a b => .either (replace a) (replace b)
+    | .both a b => .both (replace a) (replace b)
     | f => f
   replaceAll : FilterList → FilterList
     | .nil => .nil
@@ -1745,13 +1756,6 @@ end GameState
 def GameState.targetsByBattlefield (s : GameState) (ids : List ObjId) : List (List ObjId) :=
   s.battlefields.map (fun bf => ids.filter (fun id => s.hereOf id == some bf))
 
-/-- A Unit's current physical Base or Battlefield. -/
-def GameState.boardLocationOf (s : GameState) (id : ObjId) : Option BoardLocation :=
-  match s.locate id with
-  | some (.player seat .base) => some (.base seat)
-  | some .battlefieldZone => ((s.obj? id).bind (·.loc)).map .battlefield
-  | _ => none
-
 /-- Split candidates by their specific Base or Battlefield, retaining their order. -/
 def GameState.targetsByLocation (s : GameState) (ids : List ObjId) : List (List ObjId) :=
   (ids.filterMap s.boardLocationOf).eraseDups.map (fun place =>
@@ -1816,6 +1820,21 @@ private theorem GameState.targetsOnePerLocation_subset {s : GameState} {ids chos
 def Choice.recordsLocations : Choice → Bool
   | .target .onePerLocation _ _ _ => true
   | _ => false
+
+/-- The choice requires an exact location carried by the triggering event. -/
+def Choice.usesEventLocation : Choice → Bool
+  | .target _ _ _ filters => uses filters
+  | _ => false
+where
+  usesFilter : Filter → Bool
+    | .atEventLocation _ => true
+    | .not f => usesFilter f
+    | .either a b => usesFilter a || usesFilter b
+    | .both a b => usesFilter a || usesFilter b
+    | _ => false
+  uses : FilterList → Bool
+    | .nil => false
+    | .cons f tail => usesFilter f || uses tail
 
 /-- The eligible sets of candidates for a multi-target choice. -/
 def Choice.sortedTargetGroups (s : GameState) (p : PlayerId) (self : ObjId)

@@ -172,7 +172,9 @@ private theorem chosenMove_finite (s : GameState) (p : PlayerId) (src : ObjId) (
       · exact skipped
       · split
         · exact negated
-        · exact moved .base
+        · split
+          · exact recalled
+          · exact moved .base
     · split
       · exact skipped
       · split

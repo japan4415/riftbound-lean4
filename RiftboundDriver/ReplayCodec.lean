@@ -18,7 +18,7 @@ open Lean Riftbound RiftboundCards
 deriving instance ToJson, FromJson for
   CardId, SetCode, PlayerId, ObjId, Domain, PowerBucket, PowerSym, Cost, RunePool.Payment,
   SpellPick, CardTypeGuess, EffectAdd, Actor, RuneAbility, MoveDest, TriggerPayment, ActivationPayment,
-  ActionKind, Action, ZoneKind, Zone, Phase, Event, GameResult,
+  ActionKind, Action, ZoneKind, Zone, Phase, BoardLocation, Event, GameResult,
   RulesDate, Mode, Riftbound.Format, EliminationGame, RuleSet, LegalityEnv, GameConfig,
   Deck, ConstructedDeck, LimitedDeck, ImplStatus, ConstructedFormat, RegionalSeason, BanListPeriod,
   MatchResult
