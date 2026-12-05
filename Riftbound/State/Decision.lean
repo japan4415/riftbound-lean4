@@ -205,7 +205,25 @@ structure PendTrigger where
   eventBattlefields : Option (List ObjId) := none
   /-- The members of the group that triggered this ability. -/
   eventObjects : List ObjId := []
-deriving DecidableEq, Repr
+  /-- The specific Base or Battlefield at which the linked action occurred. -/
+  eventLocation : Option BoardLocation := none
+deriving DecidableEq
+
+/-- Preserve the archived representation of triggers that do not carry a specific location. -/
+instance : Repr PendTrigger where
+  reprPrec t _ :=
+    let field (name : String) (value : Std.Format) :=
+      Std.Format.text name ++ " := " ++ (Std.Format.nest (name.length + 4) value).group
+    let fields := [
+      field "source" (repr t.source), field "card" (repr t.card), field "idx" (repr t.idx),
+      field "copyStamp" (repr t.copyStamp), field "controller" (repr t.controller),
+      field "subject" (repr t.subject), field "eventAmount" (repr t.eventAmount),
+      field "shownOff" (repr t.shownOff), field "beforeStandardMove" (repr t.beforeStandardMove),
+      field "triggerKeyword" (repr t.triggerKeyword),
+      field "eventBattlefields" (repr t.eventBattlefields), field "eventObjects" (repr t.eventObjects)]
+    let fields := if t.eventLocation.isNone then fields
+      else fields ++ [field "eventLocation" (repr t.eventLocation)]
+    Std.Format.bracket "{ " (Std.Format.joinSep fields (Std.Format.text "," ++ Std.Format.line)) " }"
 
 /-- A trigger's declared finalization choices and its tentative resource activations. -/
 structure TriggerFunding where

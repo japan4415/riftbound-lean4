@@ -212,6 +212,7 @@ def Prim.ok (c : Ctx) : Prim → Bool
   | .score p n => p.ok c && Amount.ok c n
   | .burn p n => p.ok c && Amount.ok c n
   | .burnWithUnitTrigger n _ => Amount.ok c n
+  | .linkMovedUnit unit _ => Selector.ok c unit
   | .predict n => Amount.ok c n
   | .copy s => Selector.ok c s
   | .double s | .grantActivation s _ => Selector.ok c s
@@ -347,6 +348,7 @@ def Trigger.watched (t : Trigger) : Nat :=
   | .delayedDamage => 1
   | .youDefend => 1
   | .linkedUnitTokens true => 1
+  | .linkedMove => 1
   | _ => if t.subject == .self then 0 else 1
 
 /-- A trigger refers only to what is there. -/

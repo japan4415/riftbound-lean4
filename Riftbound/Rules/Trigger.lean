@@ -666,6 +666,11 @@ def detectOne (s : GameState) : Event → List PendTrigger
     match s.cards.find? card with
     | some d => triggersAmong s src p .linkedDamageKill d idx (idx + 1)
     | none => []
+  | .movedUnitFor p src card idx unit location =>
+    match s.cards.find? card with
+    | some d => (triggersAmong s src p .linkedMove d idx (idx + 1)).map
+      (fun t => { t with subject := some unit, eventObjects := [unit], eventLocation := some location })
+    | none => []
   | .unitTokensFor p src card idx target tokens destination =>
     match s.cards.find? card with
     | some d => (triggersAmong s src p (.linkedUnitTokens target.isSome) d idx (idx + 1)).map
@@ -1382,7 +1387,7 @@ def trigModes (s : GameState) (t : PendTrigger) : List (Option Nat) :=
 def trigChoices (s : GameState) (t : PendTrigger) (mode : Option Nat := none) : List Choice :=
   let effect := (triggerAbility s t).bind Ability.effectDef
   let choices := ((effect.bind (·.forPick (mode.elim .plain SpellPick.mode))).map (·.choices)).getD []
-  choices.map (Choice.withTriggerEvent t.eventBattlefields t.eventObjects)
+  choices.map (Choice.withTriggerEvent t.eventBattlefields t.eventObjects t.eventLocation)
 
 /-- The trigger declaration on the queued ability, even if its source left the Board. -/
 def trigDeclaration (s : GameState) (t : PendTrigger) : Option Trigger :=
@@ -1670,7 +1675,8 @@ theorem prepareGearAnimation_safe (s : GameState) (t : PendTrigger) (targets : L
 /-- Store a location restriction that will be checked against each selected target on resolution. -/
 def recordTriggerLocations (s : GameState) (t : PendTrigger) (item : ObjId)
     (targets : List ObjId) (mode : Option Nat) : GameState :=
-  if !targets.isEmpty && (trigChoices s t mode).any Choice.recordsLocations then
+  if !targets.isEmpty && (trigChoices s t mode).any
+      (fun choice => choice.recordsLocations || choice.usesEventLocation) then
     let locations := targets.filterMap (fun id => (s.boardLocationOf id).map (id, ·))
     s.addTurnFxOn t.controller item (.declaredTargetLocations locations)
   else s

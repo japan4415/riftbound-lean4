@@ -3860,6 +3860,13 @@ def applyPrim (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) :
     match a.eval s p src env, b.eval s p src env with
     | some (x :: _), some (y :: _) => some (exchangeDamage s x y)
     | _, _ => some (s, [])
+  | .linkMovedUnit unit index =>
+    let event : Option Event := do
+      let id ← (← unit.eval s p src env).head?
+      let location ← s.boardLocationOf id
+      let card ← env.sourceCard <|> (s.cardDef? src).map CardDef.id
+      return .movedUnitFor p src card index id location
+    some (s, event.toList)
   | .setBaseMight sel n =>
     (n.evalS s p src env).bind (fun k => onSelected s p src env sel (setBaseMight k))
   | .heal sel n => (n.evalS s p src env).bind (fun k => onSelected s p src env sel (healOne k))
@@ -4090,6 +4097,9 @@ theorem applyPrim_safe {s : GameState} {p : PlayerId} {src : ObjId} {env : Env} 
       exact exchangeDamage_safe s x y
     · cases h
       exact Safe.refl s
+  | linkMovedUnit unit index =>
+    cases h
+    exact Safe.refl s
   | setBaseMight sel n =>
     simp only [applyPrim] at h
     cases hn : n.evalS s p src env with
@@ -5406,6 +5416,9 @@ def chosenMove (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
       if !allowBase then resume
       else if o.loc.isNone || s.moveBlockedFor p id ||
           s.blocksEnemyMove (env.effectController.getD p) id then negated
+      else if (s.declaredMoveBase src id).any (· != o.controller) then
+        let recallEffect : Effect := .prim (.recall unit false)
+        (env, if afterNegatedMove then .seqOf [recallEffect, afterMove] else recallEffect)
       else (env, thenMove (.prim (.move unit .base)))
     | some o, some bf =>
       if !(s.zone .battlefieldZone).contains bf || !(s.cardDef? bf).any (·.hasType .battlefield) ||
@@ -7196,8 +7209,15 @@ def itemFrames (s : GameState) (item : ObjId) (o : Object) (rest : List Frame) :
         | some grant => s.grantedActivation grant
         | none => abilityAt s card idx)
     let definition := (ability.bind Ability.effectDef).bind (·.forPick o.spellPick)
+    let declaredLocations := s.turnFx.findSome? fun note =>
+      if note.target == some item then match note.kind with
+        | .declaredTargetLocations locations => some locations
+        | _ => none
+      else none
     let definition := definition.map (fun e =>
-      { e with choices := e.choices.map (Choice.withTriggerEvent o.eventBattlefields o.eventObjects) })
+      let location := (declaredLocations.bind List.head?).map Prod.snd
+      let choices := e.choices.map (Choice.withTriggerEvent o.eventBattlefields o.eventObjects location)
+      { e with choices })
     let recheck := o.spellPick != .plain || definition.any (fun e =>
       e.recheckTargets || (!e.choices.isEmpty && e.choices.all (fun
         | .target .one .. | .target (.upTo 1) .. => true
@@ -7205,16 +7225,13 @@ def itemFrames (s : GameState) (item : ObjId) (o : Object) (rest : List Frame) :
     let subject := o.triggerSubject.toList
     let targets := if o.spellPick == .plain then o.targets.take (o.targets.length - subject.length)
       else o.targets
-    let slots := match definition.bind (fun e => e.choices.find? Choice.recordsLocations) with
+    let slots := match definition.bind (fun e => e.choices.find? (fun choice =>
+        choice.recordsLocations || choice.usesEventLocation)) with
       | some choice =>
-        let declared := s.turnFx.findSome? fun note =>
-          if note.target == some item then match note.kind with
-            | .declaredTargetLocations locations => some locations
-            | _ => none
-          else none
         let valid := choice.candidatesAfter s o.controller src s.mightTable []
-        (declared.getD []).map fun (target, loc) =>
-          if valid.contains target && s.boardLocationOf target == some loc then .obj target else .int 0
+        ((declaredLocations.getD []).map fun (target, loc) =>
+          if valid.contains target && s.boardLocationOf target == some loc then .obj target else .int 0) ++
+          subject.map Value.obj
       | none => if recheck then recheckedSlots s o.controller src targets definition ++
           subject.map Value.obj else slotValues o.targets definition
     let targetObjs := match ability with

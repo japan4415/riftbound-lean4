@@ -2257,24 +2257,99 @@ meta def t (f : GameState → Option Bool) : Bool :=
   return (down.obj? u).bind (·.loc) == none && down.tired g == some true &&
     (up.obj? v).bind (·.loc) == some s.bf0 && (activate down s.me g 0 [u] ⟨2, []⟩).isNone
 
--- Dragon's Rage (OGN-258): move an enemy unit, then it and another enemy unit there deal damage
--- equal to their Mights to each other
+-- Dragon's Rage declares the first Unit and destination with the Spell. The second
+-- target opens a separate response window after the first Unit has moved.
 #guard t fun s => do
-  let (s1, c) ← put s s.me "OGN-258" .hand
-  let (s2, f) ← putAt s1 s.you "OGN-001" s.bf0
-  let (s3, e) ← put s2 s.you "OGN-116" .base
-  let (s4, g) ← put s3 s.you "OGN-001" .base
-  let a ← play s4 s.me c [e] { yes := false, obj := fun o => o == s.bf0 || o == f }
-  return (a.obj? e).bind (·.loc) == some s.bf0 && (a.obj? e).map (·.damage) == some 5 &&
-    (a.obj? f).isNone && (a.obj? g).map (·.damage) == some 0
+  let p := s.me
+  let q := s.you
+  let field := s.bf0
+  let (s, spell) ← put s p "OGN-258" .hand
+  let (s, second) ← putAt (s.control q field) q "OGN-001" field
+  let (s, first) ← put s q "OGN-116" .base
+  let (s, elsewhere) ← put s q "OGN-001" .base
+  let ready := s.rich p
+  let castChoice (pay : RunePool.Payment) (targets : List ObjId) (pick : SpellPick) : Action :=
+    ⟨.player p, .playCard spell pay targets none none pick⟩
+  let passing (state : GameState) : Option (GameState × List Event) := do
+    let .chainPass player _ :: _ := state.pending | none
+    (step 100 state ⟨.player player, .pass⟩).toOption
+  let openWith := castChoice ⟨4, [.calm]⟩ [first] (.destination (some field))
+  let (casted, _) ← (step 100 ready openWith).toOption
+  let original ← (casted.zone .chain).head?
+  let (passed, _) ← passing casted
+  let (pending, events) ← passing passed
+  let finalize ← (legalFrameActions pending).find? fun a =>
+    a.actor == .player p && match a.kind with
+      | .putTrigger _ targets (.pay ..) => targets == [second]
+      | _ => false
+  let (reflexive, chosen) ← (step 100 pending finalize).toOption
+  let item ← (reflexive.zone .chain).head?
+  let resolved := settleChain {} 12 reflexive
+  let movedAway := settleChain {} 12 (recallFx false reflexive second).1
+  let removedSubject := settleChain {} 12 (recallFx false reflexive first).1
+  let (removed, _) ← moveObj reflexive first (.player q .trash)
+  let noSubject := settleChain {} 12 removed
+  let damage (state : GameState) (id : ObjId) := (state.obj? id).map (·.damage)
+  let choices := legalFrameActions ready
+  return choices.contains openWith &&
+    choices.contains (castChoice ⟨4, [.body]⟩ [first] (.destination (some field))) &&
+    !choices.contains (castChoice ⟨4, [.order]⟩ [first] (.destination (some field))) &&
+    !choices.contains (castChoice ⟨4, [.calm]⟩ [first] .plain) &&
+    !choices.contains (castChoice ⟨4, [.calm]⟩ [first, second] (.destination (some field))) &&
+    events.contains (.movedUnitFor p original ⟨"OGN-258"⟩ 0 first (.battlefield field)) &&
+    pending.trigPicks == [second] && chosen.contains (.chosenByAbility p second) &&
+    !chosen.contains (.chosenByAbility p first) &&
+    (reflexive.obj? item).any (fun o => o.kind == .chainAbility ⟨"OGN-258"⟩ 0 original) &&
+    damage reflexive first == some 0 && damage reflexive second == some 0 &&
+    damage resolved first == some 5 && (resolved.obj? second).isNone &&
+    damage resolved elsewhere == some 0 && damage movedAway first == some 0 &&
+    damage movedAway second == some 0 && (removedSubject.obj? second).isNone &&
+    damage noSubject second == some 0
 
--- Dragon's Rage with no other enemy unit at the destination: the moved unit is not damaged;
--- Unforgiven moves a unit at a battlefield only to the base; Charm cannot take a friendly unit
+-- An empty destination cannot supply the reflexive target. A negated Move does not
+-- exchange damage with the enemies at the declared destination.
 #guard t fun s => do
-  let (s1, c) ← put s s.me "OGN-258" .hand
-  let (s2, e) ← put s1 s.you "OGN-116" .base
-  let a ← play s2 s.me c [e] { yes := false, obj := fun o => o == s.bf0 }
-  return (a.obj? e).bind (·.loc) == some s.bf0 && (a.obj? e).map (·.damage) == some 0
+  let p := s.me
+  let q := s.you
+  let emptyField := s.bf0
+  let (s, spell) ← put s p "OGN-258" .hand
+  let (s, lair) ← putBf s q "OGN-295"
+  let (s, recruit) ← put s q "OGN-001" .base
+  let (s, trapped) ← putAt (s.control q lair) q "OGN-116" lair
+  let funded := s.rich p
+  let payment : RunePool.Payment := ⟨4, [.calm]⟩
+  let empty ← cast funded p spell payment [recruit] {} (.destination (some emptyField))
+  let blocked ← cast funded p spell payment [trapped] {} (.destination none)
+  return empty.boardLocationOf recruit == some (.battlefield emptyField) &&
+    (empty.obj? recruit).any (·.damage == 0) &&
+    blocked.boardLocationOf trapped == some (.battlefield lair) &&
+    (blocked.obj? trapped).any (·.damage == 0) && (blocked.obj? recruit).any (·.damage == 0)
+
+-- A Base destination belongs to a specific FFA seat. If control changes before resolution,
+-- the corrective Recall goes to the new controller's Base without a reflexive attack.
+#guard t fun s => do
+  let p := s.me
+  let q := s.you
+  let r : PlayerId := ⟨2⟩
+  let fourth : PlayerId := ⟨3⟩
+  let initial := { s with config := { s.config with mode := .ffa4 }, turnOrder := [p, q, r, fourth] }
+  let (s, spell) ← put initial p "OGN-258" .hand
+  let (s, first) ← putAt (s.control q s.bf0) q "OGN-116" s.bf0
+  let (s, atBase) ← put s q "OGN-001" .base
+  let (s, otherBase) ← put s r "OGN-001" .base
+  let declared : Action :=
+    ⟨.player p, .playCard spell ⟨4, [.body]⟩ [first] none none (.destination none)⟩
+  let (chain, _) ← (step 100 (s.rich p) declared).toOption
+  let cast ← (chain.zone .chain).head?
+  let resolved := settleChain {} 24 chain
+  let changed := settleChain {} 24 (setController r chain first).1
+  return chain.declaredMoveBase cast first == some q &&
+    resolved.boardLocationOf first == some (.base q) &&
+    (resolved.obj? atBase).isNone && (resolved.obj? otherBase).any (·.damage == 0) &&
+    changed.boardLocationOf first == some (.base r) && (changed.obj? first).any (·.damage == 0) &&
+    (changed.obj? atBase).any (·.damage == 0) && (changed.obj? otherBase).any (·.damage == 0)
+
+-- Unforgiven moves a unit at a battlefield only to the Base. Charm requires an enemy target.
 #guard t fun s => do
   let (s1, g) ← put s s.me "OGN-259" .legendZone
   let (s2, u) ← putAt s1 s.me "OGN-136" s.bf0

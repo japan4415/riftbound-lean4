@@ -649,6 +649,12 @@ def eventJson : Event → String
   | .killedByLinkedDamage p source _ idx unit =>
     jobj [("t", jstr "linked_damage_kill"), ("player", toString p.n),
       ("source", toString source.n), ("index", toString idx), ("unit", toString unit.n)]
+  | .movedUnitFor p source _ idx unit location =>
+    let field := match location with
+      | .base seat => ("baseSeat", toString seat.n)
+      | .battlefield battlefield => ("battlefield", toString battlefield.n)
+    jobj [("t", jstr "moved_unit_for"), ("player", toString p.n),
+      ("source", toString source.n), ("index", toString idx), ("unit", toString unit.n), field]
   | .linkedDamageCleanupDone => jobj [("t", jstr "linked_damage_cleanup_done")]
   | .unitTokensFor p source _ idx target tokens destination =>
     jobj [("t", jstr "unit_tokens_for"), ("player", toString p.n), ("source", toString source.n),
