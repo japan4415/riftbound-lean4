@@ -34,7 +34,13 @@ lake build Riftbound RiftboundCards RiftboundDriver +RiftboundLive:c --wfail
 ir=.lake/build/ir
 sources=("$ir/Riftbound.c" "$ir/RiftboundCards.c" "$ir/RiftboundDriver.c" "$ir/RiftboundLive.c")
 while IFS= read -r -d '' source; do
-  sources+=("$ir/${source%.lean}.c")
+  # Not every module is reachable from the built libraries (for example, a module
+  # used only by another executable). Its C file does not exist and is not needed
+  # by the live engine.
+  c="$ir/${source%.lean}.c"
+  if [[ -f "$c" ]]; then
+    sources+=("$c")
+  fi
 done < <(find Riftbound RiftboundCards RiftboundDriver -name '*.lean' -print0)
 
 runtime_libraries=(Std Init)
