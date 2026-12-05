@@ -5399,7 +5399,8 @@ def forceMoveToBattlefieldFrame (s : GameState) (p : PlayerId) (src : ObjId) (en
   | _, _ => resume
 
 /-- Use the destination chosen when the Spell was finalized (CR 355.4, 359.3.e).
-A destination forbidden by the global movement rules requires a Recall (CR 449.2.c). -/
+A destination forbidden by the global movement rules requires a Recall (CR 449.2.c). A Base
+whose controller changed after finalization also requires a Recall to the new controller's Base. -/
 def chosenMove (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
     (slot : Nat) (allowBase : Bool) (fs : FilterList) (afterMove : Effect)
     (afterNegatedMove : Bool) : Env × Effect :=
@@ -7229,9 +7230,9 @@ def itemFrames (s : GameState) (item : ObjId) (o : Object) (rest : List Frame) :
         choice.recordsLocations || choice.usesEventLocation)) with
       | some choice =>
         let valid := choice.candidatesAfter s o.controller src s.mightTable []
-        ((declaredLocations.getD []).map fun (target, loc) =>
-          if valid.contains target && s.boardLocationOf target == some loc then .obj target else .int 0) ++
-          subject.map Value.obj
+        let declared := (declaredLocations.getD []).map fun (target, loc) =>
+          if valid.contains target && s.boardLocationOf target == some loc then .obj target else .int 0
+        if choice.usesEventLocation then declared ++ subject.map Value.obj else declared
       | none => if recheck then recheckedSlots s o.controller src targets definition ++
           subject.map Value.obj else slotValues o.targets definition
     let targetObjs := match ability with

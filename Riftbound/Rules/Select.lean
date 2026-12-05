@@ -1614,6 +1614,7 @@ where
     | .inTriggerGroup _ => .inTriggerGroup objects
     | .not f => .not (replace f)
     | .either a b => .either (replace a) (replace b)
+    | .both a b => .both (replace a) (replace b)
     | f => f
   replaceAll : FilterList → FilterList
     | .nil => .nil
@@ -1825,10 +1826,15 @@ def Choice.usesEventLocation : Choice → Bool
   | .target _ _ _ filters => uses filters
   | _ => false
 where
+  usesFilter : Filter → Bool
+    | .atEventLocation _ => true
+    | .not f => usesFilter f
+    | .either a b => usesFilter a || usesFilter b
+    | .both a b => usesFilter a || usesFilter b
+    | _ => false
   uses : FilterList → Bool
     | .nil => false
-    | .cons (.atEventLocation _) _ => true
-    | .cons _ tail => uses tail
+    | .cons f tail => usesFilter f || uses tail
 
 /-- The eligible sets of candidates for a multi-target choice. -/
 def Choice.sortedTargetGroups (s : GameState) (p : PlayerId) (self : ObjId)

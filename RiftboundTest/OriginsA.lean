@@ -2285,6 +2285,8 @@ meta def t (f : GameState → Option Bool) : Bool :=
   let (reflexive, chosen) ← (step 100 pending finalize).toOption
   let item ← (reflexive.zone .chain).head?
   let resolved := settleChain {} 12 reflexive
+  -- Recall the chosen unit so it is no longer at the recorded destination; the subject keeps
+  -- the exchange legal, and moving the subject to the trash makes it unavailable.
   let movedAway := settleChain {} 12 (recallFx false reflexive second).1
   let removedSubject := settleChain {} 12 (recallFx false reflexive first).1
   let (removed, _) ← moveObj reflexive first (.player q .trash)

@@ -83,7 +83,7 @@
 | Retreat（OGN-104、解決済み） | `PlayerSel.ownerOf` で帰還前に持ち主を確定する。2v2 で持ち主と操作者が異なる場合も、持ち主がユニットを手札に戻し、Exhausted の Rune を Channel する |
 | Gust（OGN-169） | 「3 Might or less」の Might フィルタは、印刷の Might、持続する増減、Buff を読む。Equipment の加算と Passive は読まない（`mightNow` は、フィルタより後で定義されている） |
 | Lux, Illuminated ほか | 「コストが 5 以上の Spell をプレイしたとき」を、トリガーの subject に Spell のフィルタを置いて表した。subject は「イベントの対象」と「世界にあるもの」の両方を表せてしまい、解釈器で意味を決める必要がある |
-| Dragon's Rage（OGN-258） | 移動が Negated のときは、移動先が無いものとして Reflexive Trigger を作らない。CR 359.3.e.14.b の「Negated でも、後の linked instruction は実行する」との関係は、公式の裁定を確認していない。 |
+| Dragon's Rage（OGN-258） | 移動が Negated のときは、移動先が無いものとして Reflexive Trigger を作らない。CR 359.3.e.14.b は、後の指示が先のゲームアクションを直接参照しない限り Negated でも実行するとする（「If you do」だけが例外）。このカードの "its destination" がゲームアクションへの直接参照に当たるかは、公式の裁定を確認していない。FFA でコントロールが変わったときの是正 Recall も同じ扱い。 |
 
 ## 5. 2 回目の転記（文の型で機械的に書いた）
 

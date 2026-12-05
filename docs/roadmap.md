@@ -2809,4 +2809,4 @@ Showdown の中で、Focus を持つプレイヤーは、pass だけでなく、
 - **IR**: `Prim.linkMovedUnit`（移動した Unit と、宣言した移動先を Reflexive Trigger に渡す）、`Filter.atEventLocation`（Base も含む正確な場所）、`TriggerEvent.linkedMove`、`Event.movedUnitFor` を足した。`itemFrames` は、この Trigger の選んだ target を先頭、subject（移動した Unit）を最後の slot に置く。
 - **メタデータ**: 公式のカード画像に合わせて `signature` と `[.own]` を付けた。`scripts/normalize.py` の `TEXT_ERRATA` と `ORIGINS_PRINT_METADATA` に OGN-258 を足した。
 - **テスト**: 2 体目を移動後の別の応答で選ぶ、移動先が空なら 2 体目を選べない、移動が Negated ならダメージを与え合わない、FFA で解決前にコントロールが変わったら新しい支配者の Base へ Recall する、を確認した。
-- **残る解釈**: 移動が Negated のときに Reflexive Trigger を作らない（[ir-gaps.md](ir-gaps.md) §4）。`drafted` のまま。
+- **残る解釈**: 移動が Negated のときに Reflexive Trigger を作らない（[ir-gaps.md](ir-gaps.md) §4）。シナリオテストは通るが、`db_fullProgramWorkSupported`（`RiftboundCards/AttachmentWork.lean`）が `Prim.linkMovedUnit` をまだ `Effect.observedWorkSupported` に含めていないため、`full` にはせず `drafted` のままにした。
