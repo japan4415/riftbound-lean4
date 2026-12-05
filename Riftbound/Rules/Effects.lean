@@ -3847,6 +3847,22 @@ def deckRevealEvent (s : GameState) (id : ObjId) : Option Event :=
     some (.revealed owner id)
   | _ => none
 
+/-- The event that supplies a completed Move's Unit and destination to a reflexive ability. -/
+def linkMovedUnitEvent (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
+    (unit : Selector) (index : Nat) : Option Event :=
+  match unit.eval s p src env with
+  | none => none
+  | some xs =>
+    match xs.head? with
+    | none => none
+    | some id =>
+      match s.boardLocationOf id with
+      | none => none
+      | some location =>
+        match env.sourceCard <|> (s.cardDef? src).map CardDef.id with
+        | none => none
+        | some card => some (.movedUnitFor p src card index id location)
+
 /-- Do a game action that changes objects: the new state and the events. `none` if the action is
 not understood yet, or what it names cannot be found. -/
 def applyPrim (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) :
@@ -3861,12 +3877,7 @@ def applyPrim (s : GameState) (p : PlayerId) (src : ObjId) (env : Env) :
     | some (x :: _), some (y :: _) => some (exchangeDamage s x y)
     | _, _ => some (s, [])
   | .linkMovedUnit unit index =>
-    let event : Option Event := do
-      let id ← (← unit.eval s p src env).head?
-      let location ← s.boardLocationOf id
-      let card ← env.sourceCard <|> (s.cardDef? src).map CardDef.id
-      return .movedUnitFor p src card index id location
-    some (s, event.toList)
+    some (s, (linkMovedUnitEvent s p src env unit index).toList)
   | .setBaseMight sel n =>
     (n.evalS s p src env).bind (fun k => onSelected s p src env sel (setBaseMight k))
   | .heal sel n => (n.evalS s p src env).bind (fun k => onSelected s p src env sel (healOne k))

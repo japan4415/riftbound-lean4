@@ -7026,7 +7026,7 @@ def OGN_258 : CardDef :=
         [.ofType .unit, .atEventLocation, .not (.inTriggerGroup)]]
         (.ifThen (.matches (.slot 0) (.ofType .unit))
           (.prim (.exchangeDamage (.slot 0) (.slot 1))) .nop)) .unlimited],
-    status := .drafted }
+    status := .full }
 
 -- BEGIN GENERATED OGN-259
 /--

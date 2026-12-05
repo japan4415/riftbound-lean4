@@ -2,6 +2,7 @@ module
 
 public import Riftbound.Invariant.ObservedWork
 public import Riftbound.Invariant.TurnDrawWork
+public import Riftbound.Rules.Effects
 
 /-!
 # Effect programs under the work dispatcher (I12)
@@ -628,6 +629,25 @@ theorem NoAttach.replacementFrames {events : List Event} (noAttach : NoAttach ev
   cases e <;> try rfl
   rename_i gear unit
   exact False.elim (noAttach gear unit member)
+
+/-- The linked Move event cannot schedule an attachment replacement. -/
+theorem NoAttach.linkMovedUnit (s : GameState) (p : PlayerId) (src : ObjId) (env : Env)
+    (unit : Selector) (index : Nat) :
+    NoAttach (linkMovedUnitEvent s p src env unit index).toList := by
+  unfold linkMovedUnitEvent
+  intro gear u h
+  cases heval : unit.eval s p src env with
+  | none => simp [heval] at h
+  | some xs =>
+    cases hxs : xs.head? with
+    | none => simp [heval, hxs] at h
+    | some id =>
+      cases hloc : s.boardLocationOf id with
+      | none => simp [heval, hxs, hloc] at h
+      | some loc =>
+        cases hcard : env.sourceCard <|> (s.cardDef? src).map CardDef.id with
+        | none => simp [heval, hxs, hloc, hcard] at h
+        | some card => simp [heval, hxs, hloc, hcard] at h
 
 theorem sendObj_noAttach (k : ZoneKind) (s : GameState) (id : ObjId) :
     NoAttach (sendObj k s id).2 := by
