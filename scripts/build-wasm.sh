@@ -44,21 +44,37 @@ while IFS= read -r -d '' source; do
 done < <(find Riftbound RiftboundCards RiftboundDriver -name '*.lean' -print0)
 
 runtime_libraries=(Std Init)
+runtime_targets=()
+runtime_archives=()
+use_leancpp=0
 # Lean.* supplies runtime APIs such as JSON codecs in addition to metaprogramming.
 if grep -qE '^lean_object\* (runtime_)?initialize_Lean[_(]' "${sources[@]}"; then
   runtime_libraries=(Lean "${runtime_libraries[@]}")
+  use_leancpp=1
 fi
-runtime_targets=()
-runtime_archives=()
 for library in "${runtime_libraries[@]}"; do
   runtime_targets+=("$library:static")
-  runtime_archives+=("$lean_build/lib/lean/lib$library.a")
 done
+if [[ $use_leancpp == 1 ]]; then
+  # libleancpp supplies lean_initialize and the C++ level/kernel runtime that the
+  # Lean modules call. Its order matches the Lean toolchain's static link flags.
+  runtime_archives=("$lean_build/lib/lean/libleancpp.a"
+    "$lean_build/lib/lean/libInit.a" "$lean_build/lib/lean/libStd.a"
+    "$lean_build/lib/lean/libLean.a")
+else
+  for library in "${runtime_libraries[@]}"; do
+    runtime_archives+=("$lean_build/lib/lean/lib$library.a")
+  done
+fi
 
 emcmake cmake -S "$lean_source/src" -B "$lean_build" -G 'Unix Makefiles' \
   -DSTAGE=1 -DPREV_STAGE="$lean_prefix" -DCMAKE_BUILD_TYPE=Release \
   -DUSE_GMP=OFF -DUSE_MIMALLOC=OFF -DMMAP=OFF -DMULTI_THREAD=OFF -DCCACHE=OFF
-cmake --build "$lean_build" --target leanrt --parallel "${LEAN_NUM_THREADS:-4}"
+cmake_targets=(leanrt)
+if [[ $use_leancpp == 1 ]]; then
+  cmake_targets+=(leancpp)
+fi
+cmake --build "$lean_build" --target "${cmake_targets[@]}" --parallel "${LEAN_NUM_THREADS:-4}"
 
 archive_path=$PATH
 if [[ $(uname -s) == Darwin ]]; then
