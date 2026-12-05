@@ -33,6 +33,10 @@ TEXT_ERRATA = {
         "The next time a friendly unit would die, kill this instead. Recall that unit exhausted.":
             "If a friendly unit would die, kill this instead. Heal that unit, exhaust it, and recall it.",
     },
+    "OGN-258": {
+        "Then choose another enemy unit at its destination.":
+            "Then do this: Choose another enemy unit at its destination.",
+    },
     "OGN-287": {
         "When you conquer here, recycle one of your runes.":
             "When you conquer here, you must recycle one of your runes. (This doesn't choose anything.)",
@@ -112,10 +116,12 @@ TEXT_ERRATA = {
 # The gallery omits some printed supertypes and split-domain Power symbols.
 # https://playriftbound.com/en-us/news/announcements/from-garen-to-annie-rq-houstons-top-decks/
 # https://cmsassets.rgpub.io/sanity/images/dsfx7636/game_data_live/57f646b0393b58b657cfabf66357d9fc4a34e046-744x1039.png
+# https://cmsassets.rgpub.io/sanity/images/dsfx7636/game_data_live/7f4cbd4fb340cc13b3fbe0ec0db706464d9b29f4-744x1039.png
 ORIGINS_PRINT_METADATA = {
     "OGN-151": {"supertypes": ["champion"]},
     "OGN-238": {"supertypes": ["champion"]},
     "OGN-254": {"supertypes": ["signature"], "powerOwn": True},
+    "OGN-258": {"supertypes": ["signature"], "powerOwn": True},
 }
 
 # Signature marks and split-domain Power symbols on Riot's Proving Grounds card images.

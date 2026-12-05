@@ -6999,33 +6999,34 @@ def OGN_257 : CardDef :=
 **Dragon's Rage, Lee Sin** — Spell · Calm/Body · Energy 4 + Power 1
 Printings: OGN-258/298
 
-> Move an enemy unit. Then choose another enemy unit at its destination. They deal damage equal
-> to their Mights to each other.
+> Move an enemy unit. Then do this: Choose another enemy unit at its destination. They deal
+> damage equal to their Mights to each other.
 -/
 def OGN_258.meta : CardDef :=
   { id := ⟨"OGN-258"⟩,
     name := "Dragon's Rage",
     subtitle := some "Lee Sin",
     types := [.spell],
+    supertypes := [.signature],
     tags := [⟨"Lee Sin"⟩],
     domains := [.calm, .body],
-    cost := some ⟨4, [.any]⟩,
-    sets := [⟨"OGN"⟩] }  -- Power domains unknown
+    cost := some ⟨4, [.own]⟩,
+    sets := [⟨"OGN"⟩] }
 -- END GENERATED
 
 /-- Dragon's Rage, Lee Sin. -/
 def OGN_258 : CardDef :=
   { OGN_258.meta with
-    spellEffect := some (.of [.targetOf .one .enemy .anywhere [.ofType .unit]]
-      (.seqOf [.eitherOf (.cons (.prim (.move (.slot 0) .base))
-          (.cons (.prim (.move (.slot 0) (.at_ (Selector.one .any .anywhere [.ofType .battlefield]))))
-            .nil)),
-        .prim (.deal (Selector.one .enemy .anywhere
-          [.ofType .unit, .at_ (.slot 0), .not (.sameAs (.slot 0))]) (.mightOf (.slot 0))),
-        -- only when another enemy unit was chosen: the variable names a unit
-        .ifThen (.matches (.var pickVar) (.ofType .unit))
-          (.prim (.deal (.slot 0) (.mightOf (.var pickVar)))) .nop])),
-    status := .drafted }
+    spellEffect := some {
+      choices := [.targetOf .one .enemy .anywhere [.ofType .unit]]
+      moveChoice := some ⟨0, true, .nil⟩
+      body := .moveChoosing 0 true .nil (.prim (.linkMovedUnit (.slot 0) 0)) },
+    abilities := [.triggered (.onSelf .linkedMove)
+      (.of [.targetOf .one .enemy .anywhere
+        [.ofType .unit, .atEventLocation, .not (.inTriggerGroup)]]
+        (.ifThen (.matches (.slot 0) (.ofType .unit))
+          (.prim (.exchangeDamage (.slot 0) (.slot 1))) .nop)) .unlimited],
+    status := .full }
 
 -- BEGIN GENERATED OGN-259
 /--

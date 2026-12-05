@@ -76,6 +76,36 @@ theorem Effect.ObservedFinite.grantNumericKeyword (objects : Selector) (keyword 
     exact ⟨_, .cons (Effect.ObservedFinite.grant objects (.keyword .it ⟨keyword, .amount n⟩) duration) .nil,
       by simp only [runEffect, Effect.pickSel?, runEffect1, value, EffectList.append]⟩
 
+/-- A linked Move emits its event and resumes without an attachment replacement. -/
+theorem Effect.ObservedFinite.linkMovedUnit (unit : Selector) (index : Nat) :
+    (Effect.prim (.linkMovedUnit unit index)).ObservedFinite := by
+  apply Effect.SingleRun.observed
+  intro s p src env more
+  have noBatch : effectDamageBatch? s p src env (.linkMovedUnit unit index) = none := by
+    unfold effectDamageBatch?
+    split <;> rfl
+  have noPlay : permanentPlayEffects s p src env (.linkMovedUnit unit index) = none := by
+    unfold permanentPlayEffects
+    rfl
+  simp only [runEffect, Effect.pickSel?, Prim.pickSel?, runEffect1, runPrimEffect, noBatch, noPlay]
+  cases applied : applyPrim s p src env (.linkMovedUnit unit index) with
+  | none => exact ⟨_, _, rfl⟩
+  | some r =>
+    have noAttach : NoAttach r.2 := by
+      have hsome : applyPrim s p src env (.linkMovedUnit unit index) =
+          some (s, (linkMovedUnitEvent s p src env unit index).toList) := rfl
+      rw [hsome] at applied
+      injection applied with h
+      cases r with
+      | mk board events =>
+        simp only [Prod.mk.injEq] at h ⊢
+        obtain ⟨rfl, h2⟩ := h
+        rw [← h2]
+        exact NoAttach.linkMovedUnit s p src env unit index
+    dsimp only
+    rw [noAttach.replacementFrames r.1, List.nil_append]
+    exact ⟨_, _, rfl⟩
+
 /-- A linked prefix can be a Move or one of the supported first actions that pays a cost. -/
 def Prim.linkedWorkSupported : Prim → Bool
   | .move .. => true
@@ -108,7 +138,7 @@ def Effect.observedWorkSupported : Effect → Bool
   | .prim (.drawLooked _) | .prim (.reveal _) | .prim (.revealNow _)
   | .prim (.revealTop _) | .prim (.revealTopNow _)
   | .nameCard _ | .rememberNamedCard _ | .guessCardType ..
-  | .prim (.deal ..) | .prim (.exchangeDamage ..) | .prim (.markOn ..) | .grant ..
+  | .prim (.deal ..) | .prim (.exchangeDamage ..) | .prim (.linkMovedUnit ..) | .prim (.markOn ..) | .grant ..
   | .grantNumericKeyword .. | .banishTopForPlay
   | .splitDamage .. | .splitUnitDamage .. | .applySplitDamage .. | .applyUnitSplitDamage ..
   | .resolveEffectDamage .. | .chooseDamageReplacement .. | .orderCombatDamage .. | .endCombatDamage ..
@@ -245,6 +275,7 @@ theorem Effect.observedFinite_of_supported (effect : Effect) (supported : effect
     case allowFacedownInspection whose => exact (Effect.SingleRun.allowFacedownInspection whose).observed
     case deal target amount => exact Effect.ObservedFinite.deal target amount
     case exchangeDamage a b => exact Effect.ObservedFinite.exchangeDamage a b
+    case linkMovedUnit unit index => exact Effect.ObservedFinite.linkMovedUnit unit index
     case markOn target note => exact Effect.ObservedFinite.markOn target note
     case draw who amount => exact Effect.ObservedFinite.draw who amount
     case discard who amount => exact Effect.ObservedFinite.discard who amount

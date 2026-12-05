@@ -2108,7 +2108,7 @@ theorem paySpellExhausts_safe (s : GameState) (card : ObjId) :
     Safe s (paySpellExhausts s card) :=
   exhaustSpellGroup_safe _ _
 
-/-- Remember which physical Base was selected for each target of a grouped Move. The
+/-- Remember which physical Base was selected for grouped and linked Moves. The
 player controlling a target at resolution can differ from its controller here (CR 355.4). -/
 def GameState.recordDeclaredMoveBases (s : GameState) (card : ObjId) : GameState :=
   match s.obj? card, s.cardDef? card with
@@ -2116,9 +2116,12 @@ def GameState.recordDeclaredMoveBases (s : GameState) (card : ObjId) : GameState
     let executions := obj.spellPick.executions obj.targets
     let choices := executions.flatMap fun (pick, targets) =>
       if pick.moveDestination? == some none then
-        ((defn.spellForPick pick).bind (fun effect =>
-          effect.moveChoice.filter effect.moveTargetGroup)).toList.flatMap
-          (fun spec => targets.drop spec.slot)
+        (defn.spellForPick pick).toList.flatMap fun effect =>
+          effect.moveChoice.toList.flatMap fun spec =>
+            if effect.moveTargetGroup spec then targets.drop spec.slot
+            else match effect.body with
+              | .moveChoosing _ _ _ (.prim (.linkMovedUnit ..)) _ => targets[spec.slot]?.toList
+              | _ => []
       else []
     let bases := choices.filterMap fun id => (s.obj? id).map (fun unit => (id, unit.controller))
     if bases.isEmpty then s else s.addTurnFxOn obj.controller card (.declaredMoveBases bases)

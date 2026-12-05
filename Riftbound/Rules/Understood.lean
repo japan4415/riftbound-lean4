@@ -211,7 +211,7 @@ def Filter.understood : Filter → Bool
   | .attachedTo (.slot _) => true
   | .attachedTo (.var _) => true
   | .onBattlefield => true
-  | .atEventBattlefield _ | .inTriggerGroup _ => true
+  | .atEventBattlefield _ | .atEventLocation _ | .inTriggerGroup _ => true
   | .atShowdown => true
   | .combatsEnemyOfDomain _ | .chosenByEnemySpellOfDomain _ => true
   | .noChoices => true
@@ -304,6 +304,7 @@ def Prim.understood : Prim → Bool
   | .drawLooked s => s.understoodPickAny
   | .burn p n => p.understood && n.understood
   | .burnWithUnitTrigger n _ => n.understood
+  | .linkMovedUnit unit _ => unit.understood
   | .empower s => s.understoodPickAny
   | .disempower s => s.understoodPickAny
   | .score p n => p.understood && n.understood
@@ -601,7 +602,8 @@ def Trigger.runs (t : Trigger) : Bool :=
       | .buff | .buffByYou => true
       | .becomeMighty | .mightAtLeast _ => true
       | .mightReducedByYou => t.subject != .self
-      | .linkedBurnUnit | .linkedDiscardType | .linkedUnitTokens _ | .linkedDamageKill => t.subject == .self
+      | .linkedBurnUnit | .linkedDiscardType | .linkedUnitTokens _ | .linkedDamageKill | .linkedMove =>
+        t.subject == .self
       | .becomeEmpowered => true
       | .winCombat => t.subject == .self
       | .showdownStart => t.subject == .self
