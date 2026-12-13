@@ -26,10 +26,13 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let statuses (g : GameState) (events : List Event) :=
     (movedNew events).filterMap (fun id => (g.obj? id).map (·.exhausted))
   let (phase, events) ← microStep0 { s with pending := [.phase .channel] }
-  let (effect, effectEvents) ← applyPrim s p s.bf0 {} (.channel .you (.const 1) (.const 1))
+  let instruction := Effect.prim (.channel .you (.const 1) (.const 1))
+  let (effect, effectEvents) ← (advance 100 { s with
+    pending := [.run p s.bf0 {} (.cons instruction .nil), .priority p] } []).toOption
   let rival := channelEx q 0 1 s
   let zero := channelEx p 0 0 s
-  return statuses phase events == List.replicate s.channelCount false ++ [true, true] &&
+  return instruction.observedWorkSupported &&
+    statuses phase events == List.replicate s.channelCount false ++ [true, true] &&
     statuses effect effectEvents == [false, true, true, true] &&
     statuses rival.1 rival.2 == [true] && zero.2.isEmpty
 

@@ -32,7 +32,11 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let (theirs, _) ← (advance 100 { s with active := some q, pending := endFrames } []).toOption
   let (starting, _) ← (advance 100 { s with pending := endFrames } []).toOption
   let (firstPass, _) ← (step 100 starting ⟨.player p, .pass⟩).toOption
-  let (choosing, _) ← (step 100 firstPass ⟨.player q, .pass⟩).toOption
+  let lastPass : Action := ⟨.player q, .pass⟩
+  let (opening, _) ← applyDeclaredAction firstPass lastPass
+  let (run, _) ← workStep opening
+  let .run _ _ _ program :: _ := run.pending | none
+  let (choosing, _) ← (step 100 firstPass lastPass).toOption
   let (next, _) ← (step 100 choosing ⟨.player p, .choose c⟩).toOption
   let (done, events) ← (step 100 next ⟨.player p, .choose a⟩).toOption
   let channeled := events.filterMap (fun
@@ -43,7 +47,7 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let recycled := events.filterMap (fun
     | .moved id _ (.player who .runeDeck) => if who == p then some id else none
     | _ => none)
-  return theirs.zone deck == [inDeck] && choosing.zone deck == [inDeck] &&
+  return program.observedWorkSupported && theirs.zone deck == [inDeck] && choosing.zone deck == [inDeck] &&
     next.zone deck == [inDeck] && [a, b, c].all (next.zone base).contains &&
     recycled == [c, a, b] && channeled == [
       ("OGN-126", true), ("OGN-089", true), ("OGN-007", true), ("OGN-042", true)] &&

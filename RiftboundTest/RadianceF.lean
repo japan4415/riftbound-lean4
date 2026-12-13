@@ -70,12 +70,20 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let (s, charm) ← put s p "OGN-043" .hand
   let (s, runner) ← put s q "RAD-011" .base
   let s := (s.fund p 2 (calm := 2)).fund q 0
-  let (queued, _) ← (step 100 s ⟨.player p, .playCard charm ⟨1, [.calm]⟩ [runner]⟩).toOption
-  let location := settleChain {} 2 queued
-  let (pick, _) ← (step 100 location ⟨.player p, .decide false⟩).toOption
-  let (waiting, _) ← (step 100 pick ⟨.player p, .choose field⟩).toOption
-  let (paid, _) ← (step 100 waiting ⟨.player p, .decide true⟩).toOption
-  return (waiting.obj? runner).any (·.loc.isNone) &&
+  let cast : Action := ⟨.player p,
+    .playCard charm ⟨1, [.calm]⟩ [runner] none none (.destination (some field))⟩
+  let (queued, _) ← (step 100 s cast).toOption
+  let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
+  let .chainPass last _ :: continuation := passed.pending | none
+  let (waiting, _) ← (step 100 passed ⟨.player last, .pass⟩).toOption
+  let pay : Action := ⟨.player p, .decide true⟩
+  let skip : Action := ⟨.player p, .decide false⟩
+  let (paid, events) ← (step 100 waiting pay).toOption
+  let (declined, _) ← (step 100 waiting skip).toOption
+  return last == q && chainPassWorkSupported passed last continuation &&
+    chainAnswerWorkSupported waiting pay && chainAnswerWorkSupported waiting skip &&
+    events.contains (.movedByEffect p runner) && (declined.obj? runner).any (·.loc.isNone) &&
+    (waiting.obj? runner).any (·.loc.isNone) &&
     (paid.obj? runner).any (·.loc == some field) && (paid.poolOf p).energy == 0 &&
     (paid.poolOf p).calm == 0 && paid.poolOf q == s.poolOf q
 
@@ -88,7 +96,7 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
   let (s, wyrm) ← putAt s p "RAD-113" field
   let (s, runner) ← put s q "RAD-011" .base
   let start (g : GameState) := do
-    let (queued, _) ← (step 100 g ⟨.player p, .activate wyrm 0 ⟨0, []⟩ [] [] (some q)⟩).toOption
+    let (queued, _) ← (step 100 g ⟨.player p, .activate wyrm 0 ⟨0, [], none⟩ [] [] (some q)⟩).toOption
     return settleChain {} 2 queued
   let noPay := s.fund q 0
   let funded := (s.fund q 1 (chaos := 1)).fund p 3 (body := 3)
@@ -105,6 +113,33 @@ private meta def radianceCase (f : GameState → Option Bool) : Bool :=
     (declined.obj? runner).any (·.loc.isNone) && (stayed.obj? runner).any (·.loc.isNone) &&
     (paid.poolOf q).energy == 0 && (paid.poolOf q).chaos == 0 && paid.poolOf p == funded.poolOf p &&
     declined.poolOf q == funded.poolOf q
+
+-- Shadow Dash's linked bonus waits for the paid movement to arrive.
+#guard radianceCase fun s => do
+  let p := s.me
+  let q := s.you
+  let field := s.bf0
+  let (s, _) ← putAt (s.control p field) q "RAD-062" field
+  let (s, shadow) ← put s p "VEN-148" .hand
+  let (s, runner) ← put s q "VEN-014" .base
+  let (s, first) ← putAt s p "VEN-074" field
+  let (s, second) ← putAt s p "VEN-074" field
+  let action : Action := ⟨.player p,
+    .playCard shadow ⟨2, [.calm]⟩ [runner] none none (.destination (some field))⟩
+  let (queued, _) ← (step 100 (s.fund p 3 (calm := 2)) action).toOption
+  let (passed, _) ← (step 100 queued ⟨.player p, .pass⟩).toOption
+  let .chainPass last _ :: continuation := passed.pending | none
+  let (offer, _) ← (step 100 passed ⟨.player last, .pass⟩).toOption
+  let accept : Action := ⟨.player p, .decide true⟩
+  let decline : Action := ⟨.player p, .decide false⟩
+  let (moved, events) ← (step 100 offer accept).toOption
+  let (held, _) ← (step 100 offer decline).toOption
+  return chainPassWorkSupported passed last continuation &&
+    chainAnswerWorkSupported offer accept && chainAnswerWorkSupported offer decline &&
+    events.contains (.movedByEffect p runner) && (moved.obj? runner).any (·.loc == some field) &&
+    (held.obj? runner).any (·.loc.isNone) &&
+    [first, second].all (fun id =>
+      moved.mightNow id == (offer.mightNow id).map (· + 1) && held.mightNow id == offer.mightNow id)
 
 -- Deploy kills Gravity Field when an opponent holds that Battlefield, setting off Deathknell.
 #guard radianceCase fun s => do

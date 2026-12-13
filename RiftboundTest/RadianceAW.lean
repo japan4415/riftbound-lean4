@@ -52,7 +52,12 @@ open Riftbound
   let (ordering, _) ← (step 100 continued ⟨.player player, .pass⟩).toOption
   let .pickDo owner _ _ _ _ (.recordBanishReplay ..) _ :: _ := ordering.pending | none
   let chosen ← ordering.firstOf q .banishment "V2"
-  let (plans, _) ← (step 100 ordering ⟨.player q, .choose chosen⟩).toOption
+  let answer : Action := ⟨.player q, .choose chosen⟩
+  let (running, _, _) ← chainActionRunPrefix? 8 ordering answer
+  let .run answering _ _ (.cons (.recordBanishReplay controller ..) _) :: _ := running.pending | none
+  let (resumed, _) ← workStep running
+  let .run replayController _ _ (.cons (.orderBanishReplays ..) _) :: _ := resumed.pending | none
+  let (plans, _) ← (step 100 ordering answer).toOption
   let queuedCards := (plans.zone .chain).filterMap (fun id => (plans.cardDef? id).map (·.id.code))
   let resolved := settleChain { yes := false } 16 plans
   let ours ← resolved.firstOf p .base "V0"
@@ -62,7 +67,8 @@ open Riftbound
   let theirFirst ← returning.find? (fun id => (resolved.cardDef? id).any (fun d => d.id.code == "V1"))
   let relevant := (resolved.playLog.filter (fun play =>
     play.moment == .resolved && [ours, theirSecond, theirFirst].contains play.object)).map (·.object)
-  return owner == q && ordering.countIn p .banishment "V0" == 1 &&
+  return owner == q && answering == q && controller == p && replayController == p &&
+    generatedRunsSupported running && ordering.countIn p .banishment "V0" == 1 &&
     ordering.countIn q .banishment "V1" == 1 && ordering.countIn q .banishment "V2" == 1 &&
     queuedCards.take 2 == ["V1", "V2"] && relevant.reverse == [ours, theirSecond, theirFirst]).getD false
 
