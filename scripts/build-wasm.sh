@@ -43,7 +43,9 @@ runtime_cpp_targets=(leanrt)
 if grep -qE '^lean_object\* (runtime_)?initialize_Lean[_(]' "${sources[@]}"; then
   runtime_libraries=(Lean "${runtime_libraries[@]}")
   # Lean modules call lean_initialize and kernel functions supplied by libleancpp.
-  runtime_cpp_targets+=(leancpp)
+  # The live engine never elaborates Lean source. As in leanchecker, link the
+  # minimal initializer first so startup does not initialize the entire compiler.
+  runtime_cpp_targets+=(initialize_minimal leancpp)
 fi
 runtime_targets=()
 runtime_archives=()
