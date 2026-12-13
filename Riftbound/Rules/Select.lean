@@ -509,6 +509,13 @@ def Filter.holds (s : GameState) (self : ObjId) (env : Env) (id : ObjId) : Filte
   | .movedThisTurn => (s.obj? id).map (fun o => o.movesTurn == some s.turn)
   | .notedOn kind =>
     some (s.turnFx.any (fun f => f.turn == s.turn && f.target == some id && f.kind == kind))
+  | .leftFromHere =>
+    some (match s.obj? id with
+      | some o =>
+        o.leftFrom.isSome &&
+          o.leftFrom == (if (s.cardDef? self).any (·.hasType .battlefield) then some self
+            else (s.obj? self).bind (·.loc))
+      | none => false)
   | .movedFromHere =>
     some (match s.obj? id with
       | some o =>
