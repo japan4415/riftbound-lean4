@@ -152,6 +152,7 @@ def Filter.understood : Filter → Bool
   | .controlledByOpponent => true
   | .unitsHere _ _ => true
   | .movedFromHere => true
+  | .leftFromHere => true
   | .hidden => true
   | .top _ => true
   | .openBf => true

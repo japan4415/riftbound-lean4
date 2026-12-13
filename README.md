@@ -6,6 +6,25 @@ Riftbound（Riot Games のトレーディングカードゲーム）のルール
 - 実装方針: [docs/design.md](docs/design.md)
 - 文書の一覧: [docs/README.md](docs/README.md)
 
+## WebAssembly
+
+GitHub Release を公開すると、`Release Build` がライブ対戦エンジンをビルドします。
+ネイティブ版と同じ応答を返すことを確認した `riftbound.js` と `riftbound.wasm` が、
+リリースの `riftbound-wasm.zip` と Actions の `riftbound-wasm` アーティファクトに入ります。
+
+2 ファイルを同じディレクトリに置き、Node.js で実行できます。
+`riftbound-live` と同じ[コマンド](RiftboundLive.lean)を標準入力に 1 行ずつ渡すと、
+標準出力に 1 行ずつ JSON が返ります。
+
+```sh
+printf '%s\n' 'start 1 01' 'act 0' 'undo' 'quit' | node riftbound.js
+```
+
+ローカルでは、`lean-toolchain` の Lean、CMake、Emscripten 4.0.23 を PATH に置き、
+`bash scripts/build-wasm.sh` を実行すると `.lake/wasm/output/` に生成されます。
+ネイティブ版との照合は `lake build riftbound-live --wfail` のあとに
+`node scripts/check-wasm.cjs` で実行できます。
+
 ## 免責 / Disclaimer
 
 riftbound-lean4 was created under Riot Games' "Legal Jibber Jabber" policy using assets owned by Riot Games. Riot Games does not endorse or sponsor this project.
