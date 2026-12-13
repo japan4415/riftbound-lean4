@@ -1,6 +1,7 @@
 module
 
-public import Lean.Elab.Deriving.FromToJson
+public import Lean.Data.Json
+public meta import Lean.Elab.Deriving.FromToJson
 public import Riftbound
 public import RiftboundCards.BanList
 
