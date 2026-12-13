@@ -45,14 +45,10 @@ jobs:
         uses: emscripten-core/setup-emsdk@v16
         with:
           version: '4.0.23'
-      - name: Build WebAssembly
-        run: bash scripts/build-wasm.sh
       - name: Build Linux x86_64 executables
         run: |
           test "$(uname -m)" = x86_64
           lake build riftbound-live riftbound-match riftbound-replay riftbound-trace --wfail
-      - name: Compare WebAssembly and native live replies
-        run: node scripts/check-wasm.cjs
       - name: Package Linux x86_64 executables
         run: |
           tar -czf riftbound-linux-x86_64.tar.gz LICENSE NOTICE -C .lake/build/bin \
@@ -69,6 +65,10 @@ jobs:
           name: riftbound-linux-x86_64
           path: riftbound-linux-x86_64.tar.gz
           if-no-files-found: error
+      - name: Build WebAssembly
+        run: bash scripts/build-wasm.sh
+      - name: Compare WebAssembly and native live replies
+        run: node scripts/check-wasm.cjs
       - name: Upload WebAssembly artifact
         uses: actions/upload-artifact@v7
         with:

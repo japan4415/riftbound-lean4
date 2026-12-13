@@ -38,9 +38,12 @@ while IFS= read -r -d '' source; do
 done < <(find Riftbound RiftboundCards RiftboundDriver -name '*.lean' -print0)
 
 runtime_libraries=(Std Init)
+runtime_cpp_targets=(leanrt)
 # Lean.* supplies runtime APIs such as JSON codecs in addition to metaprogramming.
 if grep -qE '^lean_object\* (runtime_)?initialize_Lean[_(]' "${sources[@]}"; then
   runtime_libraries=(Lean "${runtime_libraries[@]}")
+  # Lean modules call lean_initialize and kernel functions supplied by libleancpp.
+  runtime_cpp_targets+=(leancpp)
 fi
 runtime_targets=()
 runtime_archives=()
@@ -52,7 +55,10 @@ done
 emcmake cmake -S "$lean_source/src" -B "$lean_build" -G 'Unix Makefiles' \
   -DSTAGE=1 -DPREV_STAGE="$lean_prefix" -DCMAKE_BUILD_TYPE=Release \
   -DUSE_GMP=OFF -DUSE_MIMALLOC=OFF -DMMAP=OFF -DMULTI_THREAD=OFF -DCCACHE=OFF
-cmake --build "$lean_build" --target leanrt --parallel "${LEAN_NUM_THREADS:-4}"
+cmake --build "$lean_build" --target "${runtime_cpp_targets[@]}" --parallel "${LEAN_NUM_THREADS:-4}"
+for library in "${runtime_cpp_targets[@]}"; do
+  runtime_archives+=("$lean_build/lib/lean/lib$library.a")
+done
 
 archive_path=$PATH
 if [[ $(uname -s) == Darwin ]]; then
@@ -80,6 +86,6 @@ PATH="$archive_path" LEAN_CC="$(command -v emcc)" LEAN_AR="$(command -v emar)" \
 mkdir -p "$output"
 emcc -O2 -pthread -fwasm-exceptions -ffunction-sections -fdata-sections \
   -I"$lean_build/include" "${sources[@]}" \
-  "${runtime_archives[@]}" "$lean_build/lib/lean/libleanrt.a" "$lean_build/libuv/src/libuv/libuv.a" \
+  "${runtime_archives[@]}" "$lean_build/libuv/src/libuv/libuv.a" \
   -Wl,--fatal-warnings -s ALLOW_MEMORY_GROWTH=1 -s STACK_SIZE=8388608 -s EXIT_RUNTIME=1 \
   -o "$output/riftbound.js"
