@@ -6,6 +6,17 @@ Riftbound（Riot Games のトレーディングカードゲーム）のルール
 - 実装方針: [docs/design.md](docs/design.md)
 - 文書の一覧: [docs/README.md](docs/README.md)
 
+## Linux x86_64
+
+GitHub Release の `riftbound-linux-x86_64.tar.gz` には、ライブ対戦（`riftbound-live`）、
+自動対戦（`riftbound-match`）、リプレイ（`riftbound-replay`）、トレース生成（`riftbound-trace`）の
+4 つの実行ファイルが入っています。展開後、ライブ対戦は次のように実行できます。
+
+```sh
+tar -xzf riftbound-linux-x86_64.tar.gz
+printf '%s\n' 'start 1 01' 'act 0' 'undo' 'quit' | ./riftbound-live
+```
+
 ## WebAssembly
 
 GitHub Release を公開すると、`Release Build` がライブ対戦エンジンをビルドします。
