@@ -135,6 +135,9 @@ inductive Filter where
   | movedThisTurn
   /-- The object has the specified record from this turn, including records kept on death. -/
   | notedOn (kind : TurnEffect)
+  /-- It left the board from the Battlefield the object is at (or is): a unit returned to a hand or
+  killed from here (Ripper's Bay). -/
+  | leftFromHere
   /-- Is exhausted. -/
   | exhausted
   /-- The object is at a Battlefield (not at a Base). -/
