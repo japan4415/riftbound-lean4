@@ -32,7 +32,7 @@ fi
 
 lake build Riftbound RiftboundCards RiftboundDriver +RiftboundLive:c --wfail
 ir=.lake/build/ir
-sources=("$ir/Riftbound.c" "$ir/RiftboundCards.c" "$ir/RiftboundDriver.c" "$ir/RiftboundLive.c")
+sources=("$ir/Riftbound.c" "$ir/RiftboundCards.c" "$ir/RiftboundDriver.c")
 while IFS= read -r -d '' source; do
   sources+=("$ir/${source%.lean}.c")
 done < <(find Riftbound RiftboundCards RiftboundDriver -name '*.lean' -print0)
@@ -86,8 +86,12 @@ PATH="$archive_path" LEAN_CC="$(command -v emcc)" LEAN_AR="$(command -v emar)" \
   lake -f "$lean_build/lakefile.toml" build "${runtime_targets[@]}" --no-cache --fail-fast
 
 mkdir -p "$output"
-emcc -O2 -pthread -fwasm-exceptions -ffunction-sections -fdata-sections \
-  -I"$lean_build/include" "${sources[@]}" \
+# Only the entry point should select the runtime initializer. The full one also
+# loads compile-time JSON deriving syntax, which needs the Lean parser.
+flags=(-O2 -pthread -fwasm-exceptions -ffunction-sections -fdata-sections -I"$lean_build/include")
+emcc "${flags[@]}" -c "$ir/RiftboundLive.c" -o "$build_root/live.o" \
+  -Dinitialize_riftbound_RiftboundDriver_Live=runtime_initialize_riftbound_RiftboundDriver_Live
+emcc "${flags[@]}" "$build_root/live.o" "${sources[@]}" \
   "${runtime_archives[@]}" "$lean_build/libuv/src/libuv/libuv.a" \
   -Wl,--fatal-warnings -s ALLOW_MEMORY_GROWTH=1 -s STACK_SIZE=8388608 -s EXIT_RUNTIME=1 \
   -o "$output/riftbound.js"
